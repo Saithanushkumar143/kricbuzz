@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#090e14" />
+  <circle cx="64" cy="64" r="44" fill="#dc2626" />
+  <circle cx="64" cy="64" r="44" fill="url(#g)" />
+  <path d="M35 38 C52 56, 76 72, 93 90" stroke="#fef3c7" stroke-width="5" stroke-dasharray="6 5" fill="none" stroke-linecap="round" />
+  <path d="M40 31 C57 49, 81 65, 98 83" stroke="#fde68a" stroke-width="2.5" fill="none" opacity="0.7" />
+  <path d="M30 45 C47 63, 71 79, 88 97" stroke="#fde68a" stroke-width="2.5" fill="none" opacity="0.7" />
+  <circle cx="96" cy="30" r="14" fill="#10b981" stroke="#090e14" stroke-width="4" />
+  <defs>
+    <radialGradient id="g" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#f87171" stop-opacity="0.75" />
+      <stop offset="65%" stop-color="#b91c1c" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#450a0a" stop-opacity="0.85" />
+    </radialGradient>
+  </defs>
+</svg>
