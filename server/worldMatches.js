@@ -233,11 +233,11 @@ export function buildRssFallbackDetail(item, reason = '') {
         id: `rss-summary-${item.id}`,
         innings: activeSide === t2 ? 2 : 1,
         over: 0,
-        oversActual: 'RSS',
+        oversActual: 'LIVE',
         players: `${t1.name} vs ${t2.name}`,
         event: item.state === 'live' ? 'Live score update' : item.status,
         dismissal: '',
-        text: item.title + (reason ? ` (${reason})` : ''),
+        text: item.title,
         isWicket: false,
         isSix: false,
         isFour: false

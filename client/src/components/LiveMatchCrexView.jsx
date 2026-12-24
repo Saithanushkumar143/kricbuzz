@@ -103,8 +103,11 @@ export default function LiveMatchCrexView({
         title: realDetail.title,
         venue: realDetail.venue || realDetail.seriesName,
         status: realDetail.status,
+        batName: a?.battingTeam || realDetail.team1.name,
         batShort: a?.battingShort || realDetail.team1.short,
+        bowlName: a?.bowlingTeam || realDetail.team2.name,
         bowlShort: a?.bowlingShort || realDetail.team2.short,
+        inningsList: realDetail.innings || [],
         score: a ? `${a.runs}-${a.wickets}` : '—',
         overs: a?.overs || '',
         crr: a && a.runRate !== null && a.runRate !== undefined ? Number(a.runRate).toFixed(2) : null,
@@ -197,8 +200,12 @@ export default function LiveMatchCrexView({
         title: simScorecard.title,
         venue: simScorecard.venue,
         status: simScorecard.resultText || `Seq #${simScorecard.lastSeq} · Live Sim`,
+        batName: a.battingTeam,
         batShort: a.battingShort,
+        bowlName: a.bowlingTeam,
         bowlShort: a.bowlingShort,
+        inningsList: simScorecard.innings || [],
+        limitedDetails: false,
         score: `${a.runs}-${a.wickets}`,
         overs: a.overs,
         crr: Number(a.runRate || 0).toFixed(2),
@@ -287,12 +294,12 @@ export default function LiveMatchCrexView({
         <section className="crex-live-hero" aria-label="Live scoreboard" aria-live="polite">
           <div className="crex-hero-top">
             <div className="crex-score-side">
-              <span className={`crex-big-flag ${getFlagClass(vm.batShort)}`}>{vm.batShort}</span>
+              <span className={`crex-big-flag ${getFlagClass(vm.batShort)}`} aria-hidden="true">{vm.batShort}</span>
               <div>
-                <div className="crex-team-code">{vm.batShort}</div>
+                <div className="crex-team-code">{vm.batName}</div>
                 <div className="crex-score-line tabular">
                   <span className="crex-score-num">{vm.score}</span>
-                  <span className="crex-overs-num">{vm.overs}</span>
+                  {vm.overs ? <span className="crex-overs-num">{vm.overs}</span> : null}
                 </div>
               </div>
             </div>
@@ -343,133 +350,178 @@ export default function LiveMatchCrexView({
             </div>
           </div>
 
-          {vm.limitedDetails && (
-            <div className="banner info" style={{ borderRadius: 0, borderLeft: 'none', borderRight: 'none' }}>
-              Live score is updating from ESPNcricinfo RSS. Detailed ball-by-ball JSON is blocked by the upstream firewall on cloud hosts (e.g. Vercel). Tap <strong>Full Scorecard</strong> above or run locally / set <code>CRICKETDATA_API_KEY</code>.
-            </div>
-          )}
-
-          {/* Over Ball Bubbles Strip */}
-          <div className="crex-over-strip">
-            <span className="crex-over-tag">{vm.overLabel}</span>
-            {vm.overBalls.length === 0 ? (
-              <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>Waiting for ball...</span>
-            ) : (
-              vm.overBalls.map((b) => (
-                <span key={b.key} className={ballDotClass(b.label, b.isWicket, b.isExtra)}>
-                  {b.label}
-                </span>
-              ))
-            )}
-            <span className="crex-over-sum tabular">= {vm.overSum}</span>
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('graphs')}
-              style={{ marginLeft: 'auto', border: 'none', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
-            >
-              Overs &rsaquo;
-            </button>
-          </div>
-
-          {/* Realtime Win % Bar */}
-          {!vm.limitedDetails && (
-            <div className="crex-winprob">
-              <div className="crex-winprob-top">
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5, margin: '0 auto' }}>
-                  <Info size={12} /> Realtime Win % <span style={{ color: 'var(--text-dim)' }}>(Run-rate model)</span>
-                </span>
+          {vm.limitedDetails ? (
+            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--bg-card)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="mc-team-row">
+                  <span className="mc-team-id">
+                    <span className={`mc-flag ${getFlagClass(vm.batShort)}`} aria-hidden="true">{vm.batShort}</span>
+                    <span className="mc-team-name active">{vm.batName}</span>
+                  </span>
+                  <span className="mc-score live-num tabular" style={{ fontSize: '1.35rem' }}>{vm.score}</span>
+                </div>
+                <div className="mc-team-row">
+                  <span className="mc-team-id">
+                    <span className={`mc-flag ${getFlagClass(vm.bowlShort)}`} aria-hidden="true">{vm.bowlShort}</span>
+                    <span className="mc-team-name">{vm.bowlName}</span>
+                  </span>
+                  {vm.inningsList?.[1] ? (
+                    <span className="mc-score tabular" style={{ fontSize: '1.25rem' }}>
+                      {vm.inningsList[1].runs}-{vm.inningsList[1].wickets}
+                    </span>
+                  ) : (
+                    <span className="mc-yet">Yet to bat</span>
+                  )}
+                </div>
               </div>
-              <div className="crex-winprob-nums tabular">
-                <div className="crex-wp-team">
-                  <span className="crex-wp-code">{vm.batShort}</span>
-                  <span className="crex-wp-pct">{vm.winPctA}%</span>
-                </div>
-                <div className="crex-wp-track">
-                  <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
-                  <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />
-                </div>
-                <div className="crex-wp-team" style={{ alignItems: 'flex-end' }}>
-                  <span className="crex-wp-code">{vm.bowlShort}</span>
-                  <span className="crex-wp-pct">{vm.winPctB}%</span>
-                </div>
+
+              <div style={{ fontSize: '0.8rem', color: 'var(--cream)', fontWeight: 600 }}>
+                {vm.status}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--border-soft)' }}>
+                {vm.cricinfoUrl && (
+                  <a
+                    href={vm.cricinfoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-primary"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Full Scorecard <ExternalLink size={14} />
+                  </a>
+                )}
+                <button type="button" className="btn-secondary" onClick={onRefreshReal} disabled={realLoading}>
+                  <RefreshCw size={13} className={realLoading ? 'spin-icon' : ''} /> Refresh Score
+                </button>
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
+                Live score auto-updates every 8s via ESPNcricinfo RSS.
               </div>
             </div>
-          )}
-
-          {/* Batter Table */}
-          <div className="crex-table-section">
-            <table className="crex-table">
-              <thead>
-                <tr>
-                  <th>Batter</th>
-                  <th className="num">R (B)</th>
-                  <th className="num">4s</th>
-                  <th className="num">6s</th>
-                  <th className="num">SR</th>
-                </tr>
-              </thead>
-              <tbody>
-                {vm.batters.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
-                      Batters updating...
-                    </td>
-                  </tr>
+          ) : (
+            <>
+              {/* Over Ball Bubbles Strip */}
+              <div className="crex-over-strip">
+                <span className="crex-over-tag">{vm.overLabel}</span>
+                {vm.overBalls.length === 0 ? (
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>Waiting for ball...</span>
                 ) : (
-                  vm.batters.map((b) => (
-                    <tr key={b.name}>
-                      <td className="player-cell">
-                        {b.name} {b.isStriker && <span aria-label="on strike" style={{ marginLeft: 4 }}>🏏</span>}
-                      </td>
-                      <td className="num tabular runs-bold">{b.runs} ({b.balls})</td>
-                      <td className="num tabular">{b.fours}</td>
-                      <td className="num tabular">{b.sixes}</td>
-                      <td className="num tabular">{b.sr}</td>
-                    </tr>
+                  vm.overBalls.map((b) => (
+                    <span key={b.key} className={ballDotClass(b.label, b.isWicket, b.isExtra)}>
+                      {b.label}
+                    </span>
                   ))
                 )}
-              </tbody>
-            </table>
-
-            {(vm.partnership || vm.lastWkt) && (
-              <div className="crex-pship-row tabular">
-                <span className="crex-pship-link">{vm.partnership ? `P'ship: ${vm.partnership} ›` : ''}</span>
-                <span className="crex-last-wkt">{vm.lastWkt ? `Last wkt: ${vm.lastWkt}` : ''}</span>
+                <span className="crex-over-sum tabular">= {vm.overSum}</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeSubTab('graphs')}
+                  style={{ marginLeft: 'auto', border: 'none', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  Overs &rsaquo;
+                </button>
               </div>
-            )}
-          </div>
 
-          {/* Bowler Table */}
-          <div className="crex-table-section">
-            <table className="crex-table">
-              <thead>
-                <tr>
-                  <th>Bowler</th>
-                  <th className="num">W-R</th>
-                  <th className="num">Overs</th>
-                  <th className="num">Econ</th>
-                </tr>
-              </thead>
-              <tbody>
-                {vm.bowlers.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
-                      Bowlers updating...
-                    </td>
-                  </tr>
-                ) : (
-                  vm.bowlers.map((bw) => (
-                    <tr key={bw.name}>
-                      <td className="player-cell">{bw.name}</td>
-                      <td className="num tabular runs-bold">{bw.figures}</td>
-                      <td className="num tabular">{bw.overs}</td>
-                      <td className="num tabular">{bw.econ}</td>
+              {/* Realtime Win % Bar */}
+              <div className="crex-winprob">
+                <div className="crex-winprob-top">
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5, margin: '0 auto' }}>
+                    <Info size={12} /> Realtime Win % <span style={{ color: 'var(--text-dim)' }}>(Run-rate model)</span>
+                  </span>
+                </div>
+                <div className="crex-winprob-nums tabular">
+                  <div className="crex-wp-team">
+                    <span className="crex-wp-code">{vm.batShort}</span>
+                    <span className="crex-wp-pct">{vm.winPctA}%</span>
+                  </div>
+                  <div className="crex-wp-track">
+                    <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
+                    <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />
+                  </div>
+                  <div className="crex-wp-team" style={{ alignItems: 'flex-end' }}>
+                    <span className="crex-wp-code">{vm.bowlShort}</span>
+                    <span className="crex-wp-pct">{vm.winPctB}%</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Batter Table */}
+              <div className="crex-table-section">
+                <table className="crex-table">
+                  <thead>
+                    <tr>
+                      <th>Batter</th>
+                      <th className="num">R (B)</th>
+                      <th className="num">4s</th>
+                      <th className="num">6s</th>
+                      <th className="num">SR</th>
                     </tr>
-                  ))
+                  </thead>
+                  <tbody>
+                    {vm.batters.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
+                          Batters updating...
+                        </td>
+                      </tr>
+                    ) : (
+                      vm.batters.map((b) => (
+                        <tr key={b.name}>
+                          <td className="player-cell">
+                            {b.name} {b.isStriker && <span aria-label="on strike" style={{ marginLeft: 4 }}>🏏</span>}
+                          </td>
+                          <td className="num tabular runs-bold">{b.runs} ({b.balls})</td>
+                          <td className="num tabular">{b.fours}</td>
+                          <td className="num tabular">{b.sixes}</td>
+                          <td className="num tabular">{b.sr}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+
+                {(vm.partnership || vm.lastWkt) && (
+                  <div className="crex-pship-row tabular">
+                    <span className="crex-pship-link">{vm.partnership ? `P'ship: ${vm.partnership} ›` : ''}</span>
+                    <span className="crex-last-wkt">{vm.lastWkt ? `Last wkt: ${vm.lastWkt}` : ''}</span>
+                  </div>
                 )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              {/* Bowler Table */}
+              <div className="crex-table-section">
+                <table className="crex-table">
+                  <thead>
+                    <tr>
+                      <th>Bowler</th>
+                      <th className="num">W-R</th>
+                      <th className="num">Overs</th>
+                      <th className="num">Econ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {vm.bowlers.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
+                          Bowlers updating...
+                        </td>
+                      </tr>
+                    ) : (
+                      vm.bowlers.map((bw) => (
+                        <tr key={bw.name}>
+                          <td className="player-cell">{bw.name}</td>
+                          <td className="num tabular runs-bold">{bw.figures}</td>
+                          <td className="num tabular">{bw.overs}</td>
+                          <td className="num tabular">{bw.econ}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </section>
 
         {/* Sub-tab Specific Views */}
