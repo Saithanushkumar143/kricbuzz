@@ -106,11 +106,12 @@ export default function LiveMatchCrexView({
         batShort: a?.battingShort || realDetail.team1.short,
         bowlShort: a?.bowlingShort || realDetail.team2.short,
         score: a ? `${a.runs}-${a.wickets}` : '—',
-        overs: a?.overs || '0.0',
-        crr: a ? Number(a.runRate || 0).toFixed(2) : '0.00',
+        overs: a?.overs || '',
+        crr: a && a.runRate !== null && a.runRate !== undefined ? Number(a.runRate).toFixed(2) : null,
         ballsLeft: a?.remainingBalls ?? null,
         target: a?.target || null,
         rrr: a?.requiredRunRate ?? null,
+        limitedDetails: Boolean(realDetail.limitedDetails),
         callout,
         calloutSub: realDetail.status,
         overLabel: latestOver ? `Over ${latestOver.over}` : 'Current Over',
@@ -308,11 +309,27 @@ export default function LiveMatchCrexView({
 
           {/* CRR & Balls Left Strip */}
           <div className="crex-rate-bar tabular">
-            <span>CRR: <strong>{vm.crr}</strong></span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <span>
+              {vm.crr !== null ? (
+                <>CRR: <strong>{vm.crr}</strong></>
+              ) : (
+                <strong>Live RSS Score</strong>
+              )}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               {vm.target ? <span>Target: <strong>{vm.target}</strong></span> : null}
               {vm.rrr !== null && vm.rrr !== undefined ? <span>RRR: <strong>{Number(vm.rrr).toFixed(2)}</strong></span> : null}
               {vm.ballsLeft !== null && <span>Balls left: <strong>{vm.ballsLeft}</strong></span>}
+              {kind === 'real' && vm.cricinfoUrl && (
+                <a
+                  href={vm.cricinfoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: 'var(--cream)', fontSize: '0.75rem', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  Full Scorecard <ExternalLink size={12} />
+                </a>
+              )}
               {kind === 'real' && (
                 <button
                   type="button"
@@ -325,6 +342,12 @@ export default function LiveMatchCrexView({
               )}
             </div>
           </div>
+
+          {vm.limitedDetails && (
+            <div className="banner info" style={{ borderRadius: 0, borderLeft: 'none', borderRight: 'none' }}>
+              Live score is updating from ESPNcricinfo RSS. Detailed ball-by-ball JSON is blocked by the upstream firewall on cloud hosts (e.g. Vercel). Tap <strong>Full Scorecard</strong> above or run locally / set <code>CRICKETDATA_API_KEY</code>.
+            </div>
+          )}
 
           {/* Over Ball Bubbles Strip */}
           <div className="crex-over-strip">
@@ -349,27 +372,29 @@ export default function LiveMatchCrexView({
           </div>
 
           {/* Realtime Win % Bar */}
-          <div className="crex-winprob">
-            <div className="crex-winprob-top">
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5, margin: '0 auto' }}>
-                <Info size={12} /> Realtime Win % <span style={{ color: 'var(--text-dim)' }}>(Run-rate model)</span>
-              </span>
+          {!vm.limitedDetails && (
+            <div className="crex-winprob">
+              <div className="crex-winprob-top">
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5, margin: '0 auto' }}>
+                  <Info size={12} /> Realtime Win % <span style={{ color: 'var(--text-dim)' }}>(Run-rate model)</span>
+                </span>
+              </div>
+              <div className="crex-winprob-nums tabular">
+                <div className="crex-wp-team">
+                  <span className="crex-wp-code">{vm.batShort}</span>
+                  <span className="crex-wp-pct">{vm.winPctA}%</span>
+                </div>
+                <div className="crex-wp-track">
+                  <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
+                  <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />
+                </div>
+                <div className="crex-wp-team" style={{ alignItems: 'flex-end' }}>
+                  <span className="crex-wp-code">{vm.bowlShort}</span>
+                  <span className="crex-wp-pct">{vm.winPctB}%</span>
+                </div>
+              </div>
             </div>
-            <div className="crex-winprob-nums tabular">
-              <div className="crex-wp-team">
-                <span className="crex-wp-code">{vm.batShort}</span>
-                <span className="crex-wp-pct">{vm.winPctA}%</span>
-              </div>
-              <div className="crex-wp-track">
-                <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
-                <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />
-              </div>
-              <div className="crex-wp-team" style={{ alignItems: 'flex-end' }}>
-                <span className="crex-wp-code">{vm.bowlShort}</span>
-                <span className="crex-wp-pct">{vm.winPctB}%</span>
-              </div>
-            </div>
-          </div>
+          )}
 
           {/* Batter Table */}
           <div className="crex-table-section">

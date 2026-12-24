@@ -11,7 +11,7 @@ import {
 } from '../server/cricket.js';
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
-import { parseCricinfoRss } from '../server/worldMatches.js';
+import { buildRssFallbackDetail, parseCricinfoRss } from '../server/worldMatches.js';
 
 function makeTestMatch() {
   return {
@@ -196,5 +196,12 @@ describe('World cricket RSS parser', () => {
     assert.equal(parsed[0].source, 'espncricinfo_rss');
     assert.equal(parsed[1].state, 'result');
     assert.deepEqual(parsed[0].teams, ['IND', 'SL']);
+
+    const fb = buildRssFallbackDetail(parsed[0], 'HTTP 403');
+    assert.equal(fb.source, 'espncricinfo_rss_summary');
+    assert.equal(fb.limitedDetails, true);
+    assert.equal(fb.activeInnings.runs, 142);
+    assert.equal(fb.activeInnings.wickets, 3);
+    assert.equal(fb.activeInnings.battingShort, 'IND');
   });
 });

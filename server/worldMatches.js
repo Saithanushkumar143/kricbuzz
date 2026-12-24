@@ -4,7 +4,8 @@ const CRICINFO_RSS_URL = 'https://static.cricinfo.com/rss/livescores.xml';
 const MATCH_JSON_URL = (id) => `https://www.espncricinfo.com/ci/engine/match/${encodeURIComponent(id)}.json`;
 const LIST_CACHE_TTL_MS = 15_000;
 const DETAIL_CACHE_TTL_MS = 8_000;
-const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const PRIORITY_TEAMS = [
   'india',
@@ -19,12 +20,12 @@ const PRIORITY_TEAMS = [
   'afghanistan',
   'renegades',
   'hurricanes',
-  'strikers',
   'sixers',
   'scorchers',
   'stars',
   'thunder',
-  'heat'
+  'heat',
+  'strikers'
 ];
 
 function decodeXmlEntities(str) {
@@ -64,24 +65,49 @@ function inferStateFromText(title, desc) {
   return 'upcoming';
 }
 
+function parseTeamSide(raw) {
+  const clean = String(raw || '').trim();
+  const isBatting = clean.includes('*');
+  // Matches "89/3", "276/10", or "17" before "*"
+  const scoreMatch = clean.match(/(\d+)\/(\d+)|(\d+)(?=\s*\*)/);
+  let runs = null;
+  let wickets = null;
+  let hasScore = false;
+  if (scoreMatch) {
+    hasScore = true;
+    if (scoreMatch[1] !== undefined) {
+      runs = Number(scoreMatch[1]);
+      wickets = Number(scoreMatch[2]);
+    } else if (scoreMatch[3] !== undefined) {
+      runs = Number(scoreMatch[3]);
+      wickets = 0;
+    }
+  }
+  const name = clean
+    .replace(/\d+\/\d+/g, '')
+    .replace(/\b\d+\s*\*/g, '')
+    .replace(/\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = name.replace(/[^a-zA-Z\s]/g, '').split(/\s+/).filter(Boolean);
+  const short =
+    words.length === 0
+      ? 'TM'
+      : words.length === 1
+      ? words[0].slice(0, 3).toUpperCase()
+      : words
+          .slice(0, 3)
+          .map((w) => w[0])
+          .join('')
+          .toUpperCase();
+
+  return { name: name || 'Team', short, runs, wickets, hasScore, isBatting };
+}
+
 function extractTeamShorts(title) {
-  const cleaned = title.replace(/\d+(?:\/\d+)?\s*\*?/g, '').replace(/\([^)]*\)/g, '');
-  const parts = cleaned.split(/\s+v(?:s)?\.?\s+/i);
+  const parts = String(title || '').split(/\s+v(?:s)?\.?\s+/i);
   if (parts.length < 2) return [];
-  return parts.slice(0, 2).map((p) => {
-    const words = p
-      .replace(/[^a-zA-Z\s]/g, '')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (words.length === 0) return 'TM';
-    if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
-    return words
-      .slice(0, 3)
-      .map((w) => w[0])
-      .join('')
-      .toUpperCase();
-  });
+  return [parseTeamSide(parts[0]).short, parseTeamSide(parts[1]).short];
 }
 
 function scorePriority(title) {
@@ -92,9 +118,7 @@ function scorePriority(title) {
   if (isIntlPair) return 100;
   let score = 0;
   for (let i = 0; i < PRIORITY_TEAMS.length; i += 1) {
-    if (lower.includes(PRIORITY_TEAMS[i])) {
-      score += PRIORITY_TEAMS.length - i;
-    }
+    if (lower.includes(PRIORITY_TEAMS[i])) score += PRIORITY_TEAMS.length - i;
   }
   if (title.includes('*')) score += 5;
   return score;
@@ -131,6 +155,99 @@ export function parseCricinfoRss(xml) {
   return items
     .sort((a, b) => b._priority - a._priority)
     .map(({ _priority, ...rest }) => rest);
+}
+
+/**
+ * Fallback detail builder from an RSS item when espncricinfo match JSON returns 403 on cloud IPs (e.g. Vercel).
+ */
+export function buildRssFallbackDetail(item, reason = '') {
+  const parts = String(item.title || '').split(/\s+v(?:s)?\.?\s+/i);
+  const t1 = parseTeamSide(parts[0] || '');
+  const t2 = parseTeamSide(parts[1] || '');
+  const activeSide = t1.isBatting ? t1 : t2.isBatting ? t2 : t1.hasScore ? t1 : t2.hasScore ? t2 : null;
+  const bowlSide = activeSide === t1 ? t2 : t1;
+
+  const innings = [];
+  if (t1.hasScore) {
+    innings.push({
+      inningsNumber: 1,
+      battingTeam: t1.name,
+      battingShort: t1.short,
+      runs: t1.runs,
+      wickets: t1.wickets,
+      overs: '',
+      runRate: null,
+      isCurrent: Boolean(t1.isBatting)
+    });
+  }
+  if (t2.hasScore) {
+    innings.push({
+      inningsNumber: 2,
+      battingTeam: t2.name,
+      battingShort: t2.short,
+      runs: t2.runs,
+      wickets: t2.wickets,
+      overs: '',
+      runRate: null,
+      isCurrent: Boolean(t2.isBatting)
+    });
+  }
+
+  return {
+    matchId: String(item.id),
+    title: item.title,
+    seriesName: 'World Cricket Live (RSS)',
+    venue: '',
+    format: item.format || 'Live',
+    status: item.status || 'Live score updating from ESPNcricinfo RSS',
+    state: item.state || 'live',
+    team1: { name: t1.name, short: t1.short },
+    team2: { name: t2.name, short: t2.short },
+    activeInnings: activeSide
+      ? {
+          battingTeam: activeSide.name,
+          battingShort: activeSide.short,
+          bowlingTeam: bowlSide.name,
+          bowlingShort: bowlSide.short,
+          inningsNumber: activeSide === t1 ? 1 : 2,
+          runs: activeSide.runs ?? 0,
+          wickets: activeSide.wickets ?? 0,
+          overs: '',
+          overLimit: null,
+          runRate: null,
+          requiredRunRate: null,
+          target: null,
+          remainingBalls: null,
+          striker: null,
+          nonStriker: null,
+          currentBowler: null,
+          currentOverBalls: []
+        }
+      : null,
+    innings,
+    batters: [],
+    bowlers: [],
+    recentOvers: [],
+    commentary: [
+      {
+        id: `rss-summary-${item.id}`,
+        innings: activeSide === t2 ? 2 : 1,
+        over: 0,
+        oversActual: 'RSS',
+        players: `${t1.name} vs ${t2.name}`,
+        event: item.state === 'live' ? 'Live score update' : item.status,
+        dismissal: '',
+        text: item.title + (reason ? ` (${reason})` : ''),
+        isWicket: false,
+        isSix: false,
+        isFour: false
+      }
+    ],
+    cricinfoUrl: item.url || `https://www.espncricinfo.com/ci/engine/match/${item.id}.html`,
+    source: 'espncricinfo_rss_summary',
+    limitedDetails: true,
+    updatedAt: new Date().toISOString()
+  };
 }
 
 function normalizeRecentBallChip(rawBall) {
@@ -198,23 +315,14 @@ export function parseCricinfoMatchJson(matchId, raw) {
     };
   });
 
-  const activeBatTeam = liveInn
-    ? teamById.get(String(liveInn.batting_team_id)) || teams[0]
-    : teams[0];
-  const activeBowlTeam = liveInn
-    ? teamById.get(String(liveInn.bowling_team_id)) || teams[1]
-    : teams[1];
+  const activeBatTeam = liveInn ? teamById.get(String(liveInn.batting_team_id)) || teams[0] : teams[0];
+  const activeBowlTeam = liveInn ? teamById.get(String(liveInn.bowling_team_id)) || teams[1] : teams[1];
 
   const centreBatting = Array.isArray(raw.centre?.batting) ? raw.centre.batting : [];
   const centreBowling = Array.isArray(raw.centre?.bowling) ? raw.centre.bowling : [];
 
-  // Map extra stats from live.batting / live.bowling by player_id
-  const liveBatStats = new Map(
-    (Array.isArray(raw.live?.batting) ? raw.live.batting : []).map((b) => [String(b.player_id), b])
-  );
-  const liveBowlStats = new Map(
-    (Array.isArray(raw.live?.bowling) ? raw.live.bowling : []).map((b) => [String(b.player_id), b])
-  );
+  const liveBatStats = new Map((Array.isArray(raw.live?.batting) ? raw.live.batting : []).map((b) => [String(b.player_id), b]));
+  const liveBowlStats = new Map((Array.isArray(raw.live?.bowling) ? raw.live.bowling : []).map((b) => [String(b.player_id), b]));
 
   const batters = centreBatting.map((b) => {
     const extra = liveBatStats.get(String(b.player_id)) || {};
@@ -256,7 +364,6 @@ export function parseCricinfoMatchJson(matchId, raw) {
 
   const currentOverBalls = recentOvers.length > 0 ? recentOvers[recentOvers.length - 1].balls : [];
 
-  // Flatten live ball-by-ball commentary
   const commentary = [];
   for (const ovBlock of Array.isArray(raw.comms) ? raw.comms : []) {
     for (const ball of Array.isArray(ovBlock.ball) ? ovBlock.ball : []) {
@@ -264,7 +371,6 @@ export function parseCricinfoMatchJson(matchId, raw) {
       const players = stripHtml(ball.players);
       const text = stripHtml(ball.text);
       const dismissal = stripHtml(ball.dismissal);
-      const preText = stripHtml(ball.pre_text);
       const oversActual = String(ball.overs_actual || '');
       if (!event && !players && !text && !dismissal) continue;
       commentary.push({
@@ -276,7 +382,6 @@ export function parseCricinfoMatchJson(matchId, raw) {
         event,
         dismissal,
         text,
-        preText,
         speedKph: ball.speed_kph ? String(ball.speed_kph) : '',
         isWicket: Boolean(dismissal) || /\bOUT\b/i.test(event),
         isSix: /\bSIX\b|\b6 runs\b/i.test(event),
@@ -304,9 +409,15 @@ export function parseCricinfoMatchJson(matchId, raw) {
         overs: String(liveInn.overs ?? '0.0'),
         overLimit: liveInn.over_limit ? String(liveInn.over_limit).replace(/\.0$/, '') : null,
         runRate: Number(liveInn.run_rate ?? 0),
-        requiredRunRate: liveInn.required_run_rate !== null && liveInn.required_run_rate !== undefined ? Number(liveInn.required_run_rate) : null,
+        requiredRunRate:
+          liveInn.required_run_rate !== null && liveInn.required_run_rate !== undefined
+            ? Number(liveInn.required_run_rate)
+            : null,
         target: Number(liveInn.target || 0) > 0 ? Number(liveInn.target) : null,
-        remainingBalls: liveInn.remaining_balls !== undefined && liveInn.remaining_balls !== null ? Number(liveInn.remaining_balls) : null,
+        remainingBalls:
+          liveInn.remaining_balls !== undefined && liveInn.remaining_balls !== null
+            ? Number(liveInn.remaining_balls)
+            : null,
         striker: batters.find((b) => b.isStriker) || batters[0] || null,
         nonStriker: batters.find((b) => !b.isStriker) || batters[1] || null,
         currentBowler: bowlers.find((bw) => bw.isCurrent) || bowlers[bowlers.length - 1] || null,
@@ -315,19 +426,14 @@ export function parseCricinfoMatchJson(matchId, raw) {
     : null;
 
   const statusText = stripHtml(raw.live?.status || raw.match?.match_status || '');
-  const state =
-    /won by|tied|no result|abandoned|drawn/i.test(statusText)
-      ? 'result'
-      : activeScore
-      ? 'live'
-      : 'upcoming';
+  const state = /won by|tied|no result|abandoned|drawn/i.test(statusText) ? 'result' : activeScore ? 'live' : 'upcoming';
 
   return {
     matchId: String(matchId),
     title: raw.description || `${team1.name} vs ${team2.name}`,
     seriesName: raw.match?.series_name || 'International / Live Cricket',
     venue: raw.match?.ground_name || '',
-    format: raw.match?.international_valid === '1' ? (raw.match?.match_class || 'INTL') : (raw.match?.match_class || 'Live'),
+    format: raw.match?.international_valid === '1' ? raw.match?.match_class || 'INTL' : raw.match?.match_class || 'Live',
     status: statusText || 'Live update',
     state,
     team1,
@@ -340,30 +446,8 @@ export function parseCricinfoMatchJson(matchId, raw) {
     commentary: commentary.slice(0, 40),
     cricinfoUrl: `https://www.espncricinfo.com/ci/engine/match/${matchId}.html`,
     source: 'espncricinfo_live_json',
+    limitedDetails: false,
     updatedAt: new Date().toISOString()
-  };
-}
-
-export function buildRealMatchFacts(detail) {
-  const a = detail.activeInnings;
-  return {
-    title: detail.title,
-    venue: detail.venue,
-    status: detail.status,
-    state: detail.state,
-    battingTeam: a?.battingTeam || detail.team1.name,
-    bowlingTeam: a?.bowlingTeam || detail.team2.name,
-    runs: a?.runs ?? 0,
-    wickets: a?.wickets ?? 0,
-    overs: a?.overs ?? '0.0',
-    runRate: a?.runRate ?? 0,
-    requiredRunRate: a?.requiredRunRate ?? null,
-    target: a?.target ?? null,
-    remainingBalls: a?.remainingBalls ?? null,
-    innings: detail.innings,
-    batters: detail.batters,
-    bowlers: detail.bowlers,
-    latestBall: detail.commentary?.[0] || null
   };
 }
 
@@ -382,10 +466,18 @@ export function answerRealMatchQuestion(question, detail) {
 
   const a = detail.activeInnings;
   if (!a) {
-    return { answer: `${detail.title}: ${detail.status}. No live innings scorecard has started yet.`, refused: false };
+    return { answer: `${detail.title}: ${detail.status}.`, refused: false };
   }
 
-  // Player lookup
+  // If RSS-only summary (cloud host received 403 for full JSON)
+  if (detail.limitedDetails) {
+    const scoreText = detail.innings.map((i) => `${i.battingTeam} ${i.runs}/${i.wickets}`).join(' vs ') || detail.title;
+    return {
+      answer: `Live RSS score: ${scoreText}. Detailed batters/bowlers/ball-by-ball are unavailable from this host right now (upstream HTTP 403).`,
+      refused: false
+    };
+  }
+
   const batter = detail.batters.find((b) => {
     const parts = b.name.toLowerCase().split(' ');
     return q.includes(b.name.toLowerCase()) || (parts[parts.length - 1]?.length >= 4 && q.includes(parts[parts.length - 1]));
@@ -402,9 +494,7 @@ export function answerRealMatchQuestion(question, detail) {
       );
     }
     if (bowler) {
-      parts.push(
-        `${bowler.name} has figures of ${bowler.wickets}/${bowler.runs} in ${bowler.overs} overs (economy ${bowler.economy}).`
-      );
+      parts.push(`${bowler.name} has figures of ${bowler.wickets}/${bowler.runs} in ${bowler.overs} overs (economy ${bowler.economy}).`);
     }
     return { answer: parts.join(' '), refused: false };
   }
@@ -420,12 +510,8 @@ export function answerRealMatchQuestion(question, detail) {
   }
 
   if (/who is bowl|bowler|wicket|economy/.test(q)) {
-    if (detail.bowlers.length === 0) {
-      return { answer: 'Current bowling figures are not reported yet.', refused: false };
-    }
-    const list = detail.bowlers
-      .map((bw) => `${bw.name} ${bw.wickets}/${bw.runs} (${bw.overs} ov, econ ${bw.economy})`)
-      .join(' · ');
+    if (detail.bowlers.length === 0) return { answer: 'Current bowling figures are not reported yet.', refused: false };
+    const list = detail.bowlers.map((bw) => `${bw.name} ${bw.wickets}/${bw.runs} (${bw.overs} ov, econ ${bw.economy})`).join(' · ');
     return { answer: `Current bowling attack for ${a.bowlingTeam}: ${list}.`, refused: false };
   }
 
@@ -447,22 +533,12 @@ export function answerRealMatchQuestion(question, detail) {
   if (/last ball|latest|commentary|happened/.test(q)) {
     const last = detail.commentary?.[0];
     if (!last) return { answer: 'No ball-by-ball commentary available yet.', refused: false };
-    return {
-      answer: `${last.oversActual} ${last.players} — ${last.event}${last.text ? `: ${last.text}` : ''}`,
-      refused: false
-    };
+    return { answer: `${last.oversActual} ${last.players} — ${last.event}${last.text ? `: ${last.text}` : ''}`, refused: false };
   }
 
-  if (/score|status|summary|match|overs|toss/.test(q)) {
-    const allInn = detail.innings.map((i) => `${i.battingShort} ${i.runs}/${i.wickets} (${i.overs} ov)`).join(' · ');
-    return {
-      answer: `${detail.title}. ${allInn || `${a.battingTeam} ${a.runs}/${a.wickets} (${a.overs} ov)`}. Run rate: ${a.runRate}. ${detail.status}.`,
-      refused: false
-    };
-  }
-
+  const allInn = detail.innings.map((i) => `${i.battingShort} ${i.runs}/${i.wickets}${i.overs ? ` (${i.overs} ov)` : ''}`).join(' · ');
   return {
-    answer: `Live score: ${a.battingTeam} ${a.runs}/${a.wickets} (${a.overs} ov, RR ${a.runRate}). ${detail.status}. Ask about current batters, bowlers, run rate, target, or the last ball.`,
+    answer: `${detail.title}. ${allInn || `${a.battingTeam} ${a.runs}/${a.wickets}`}. ${detail.status}.`,
     refused: false
   };
 }
@@ -470,7 +546,7 @@ export function answerRealMatchQuestion(question, detail) {
 export function createWorldMatchesService() {
   let listCache = null;
   let listFetchedAt = 0;
-  const detailCache = new Map(); // matchId -> { data, fetchedAt }
+  const detailCache = new Map();
 
   async function fetchRssLive() {
     const controller = new AbortController();
@@ -478,7 +554,10 @@ export function createWorldMatchesService() {
     try {
       const res = await fetch(CRICINFO_RSS_URL, {
         signal: controller.signal,
-        headers: { 'User-Agent': USER_AGENT }
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+        }
       });
       if (!res.ok) throw new Error(`RSS HTTP ${res.status}`);
       const xml = await res.text();
@@ -498,21 +577,52 @@ export function createWorldMatchesService() {
       return { matches: [], source: 'disabled', liveConnected: false, fetchedAt: new Date().toISOString() };
     }
 
+    // Optional CricketData.org API (works cleanly on Vercel cloud IPs with zero 403 blocks!)
+    if (config.cricketDataApiKey) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        const res = await fetch(
+          `https://api.cricapi.com/v1/currentMatches?apikey=${encodeURIComponent(config.cricketDataApiKey)}&offset=0`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json?.data) && json.data.length > 0) {
+            const matches = json.data.slice(0, 20).map((m) => {
+              const scoreText = Array.isArray(m.score)
+                ? m.score.map((s) => `${s.inning.split(' ')[0]} ${s.r}/${s.w}`).join(' v ')
+                : '';
+              return {
+                id: String(m.id),
+                title: scoreText ? `${scoreText}` : m.name,
+                status: m.status || m.name,
+                state: m.matchEnded ? 'result' : m.matchStarted ? 'live' : 'upcoming',
+                format: String(m.matchType || 'T20').toUpperCase(),
+                teams: Array.isArray(m.teamInfo) ? m.teamInfo.map((t) => t.shortname || 'TM').slice(0, 2) : [],
+                url: 'https://www.cricketdata.org/',
+                updatedAt: new Date().toISOString(),
+                source: 'cricketdata_api'
+              };
+            });
+            listCache = { matches, source: 'cricketdata_api', liveConnected: true, fetchedAt: new Date().toISOString() };
+            listFetchedAt = now;
+            return listCache;
+          }
+        }
+      } catch {
+        // Fall through to RSS
+      }
+    }
+
     try {
       const matches = await fetchRssLive();
-      listCache = {
-        matches,
-        source: 'espncricinfo_rss',
-        liveConnected: true,
-        fetchedAt: new Date().toISOString()
-      };
+      listCache = { matches, source: 'espncricinfo_rss', liveConnected: true, fetchedAt: new Date().toISOString() };
       listFetchedAt = now;
       return listCache;
     } catch (err) {
-      // Return previous REAL cached data if temporarily failed — never fake static fixtures!
-      if (listCache) {
-        return { ...listCache, stale: true, error: err.message };
-      }
+      if (listCache) return { ...listCache, stale: true, error: err.message };
       return {
         matches: [],
         source: 'unavailable',
@@ -533,21 +643,42 @@ export function createWorldMatchesService() {
       return cached.data;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
+    // Try rich live match JSON first (works directly on residential IPs)
+    let jsonErrorReason = '';
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
       const res = await fetch(MATCH_JSON_URL(id), {
         signal: controller.signal,
-        headers: { 'User-Agent': USER_AGENT }
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/json, text/plain, */*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          Referer: `https://www.espncricinfo.com/ci/engine/match/${id}.html`
+        }
       });
-      if (!res.ok) throw new Error(`Upstream match JSON HTTP ${res.status}`);
-      const raw = await res.json();
-      const parsed = parseCricinfoMatchJson(id, raw);
-      detailCache.set(id, { data: parsed, fetchedAt: now });
-      return parsed;
-    } finally {
       clearTimeout(timer);
+      if (res.ok) {
+        const raw = await res.json();
+        const parsed = parseCricinfoMatchJson(id, raw);
+        detailCache.set(id, { data: parsed, fetchedAt: now });
+        return parsed;
+      }
+      jsonErrorReason = `Upstream JSON HTTP ${res.status} — showing live RSS score`;
+    } catch (err) {
+      jsonErrorReason = `Full JSON unavailable (${err.message}) — showing live RSS score`;
     }
+
+    // Graceful cloud fallback: return live RSS score summary instead of 502 error!
+    const list = await getWorldMatches({ forceRefresh: false });
+    const item = (list.matches || []).find((m) => String(m.id) === id);
+    if (item) {
+      const fallback = buildRssFallbackDetail(item, jsonErrorReason);
+      detailCache.set(id, { data: fallback, fetchedAt: now });
+      return fallback;
+    }
+
+    throw new Error(jsonErrorReason || `Match ${id} not found`);
   }
 
   return { getWorldMatches, getMatchDetail };
