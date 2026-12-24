@@ -1,0 +1,265 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import WebSocket from 'ws';
+import { startServer } from '../server/index.js';
+import { config } from '../server/config.js';
+
+let srv;
+let baseUrl;
+let wsBase;
+
+async function jsonReq(path, { method = 'GET', body, token } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
+before(async () => {
+  srv = await startServer({ port: 0, dbPath: ':memory:', simAutostart: false, redisUrl: '' });
+  baseUrl = `http://127.0.0.1:${srv.port}`;
+  wsBase = `ws://127.0.0.1:${srv.port}`;
+});
+
+after(async () => {
+  await srv.stop();
+});
+
+describe('Required API & WebSocket contract', () => {
+  let fanToken;
+  let fan2Token;
+  let adminToken;
+
+  it('GET /api/health returns { status: "ok" }', async () => {
+    const res = await jsonReq('/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.data.status, 'ok');
+  });
+
+  it('POST /api/auth/signup and login work with bearer tokens and ignore forged role', async () => {
+    const signup = await jsonReq('/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'fan1@test.com', password: 'password123', name: 'Fan One', role: 'admin' }
+    });
+    assert.equal(signup.status, 201);
+    assert.ok(signup.data.token);
+    assert.equal(signup.data.user.role, 'fan'); // Must NEVER allow privilege escalation
+    fanToken = signup.data.token;
+
+    const dup = await jsonReq('/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'fan1@test.com', password: 'password123', name: 'Fan Dup' }
+    });
+    assert.equal(dup.status, 409);
+
+    const signup2 = await jsonReq('/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'fan2@test.com', password: 'password123', name: 'Fan Two' }
+    });
+    assert.equal(signup2.status, 201);
+    fan2Token = signup2.data.token;
+
+    const badLogin = await jsonReq('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'fan1@test.com', password: 'wrong' }
+    });
+    assert.equal(badLogin.status, 401);
+
+    const adminLogin = await jsonReq('/api/auth/login', {
+      method: 'POST',
+      body: { email: config.adminEmail, password: config.adminPassword }
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.data.user.role, 'admin');
+    adminToken = adminLogin.data.token;
+  });
+
+  it('POST /api/matches/:id/simulate enforces admin role on server', async () => {
+    const unauth = await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: {} });
+    assert.equal(unauth.status, 401);
+
+    const asFan = await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: {}, token: fanToken });
+    assert.equal(asFan.status, 403);
+
+    const asAdmin = await jsonReq('/api/matches/demo/simulate', {
+      method: 'POST',
+      body: { event: '4' },
+      token: adminToken
+    });
+    assert.equal(asAdmin.status, 200);
+    assert.equal(asAdmin.data.ball.runsBatter, 4);
+  });
+
+  it('GET /api/matches and /balls?since=<seq> return strictly increasing balls', async () => {
+    const matchesRes = await jsonReq('/api/matches');
+    assert.equal(matchesRes.status, 200);
+    assert.ok(matchesRes.data.matches.some((m) => m.id === 'demo'));
+
+    const allRes = await jsonReq('/api/matches/demo/balls?since=0');
+    assert.equal(allRes.status, 200);
+    assert.ok(allRes.data.balls.length >= 4);
+
+    const sinceSeq = allRes.data.balls[1].seq;
+    const partialRes = await jsonReq(`/api/matches/demo/balls?since=${sinceSeq}`);
+    assert.equal(partialRes.status, 200);
+    assert.ok(partialRes.data.balls.every((b) => b.seq > sinceSeq));
+    for (let i = 1; i < partialRes.data.balls.length; i += 1) {
+      assert.ok(partialRes.data.balls[i].seq > partialRes.data.balls[i - 1].seq);
+    }
+  });
+
+  it('predictions enforce locking, no duplicates, scoring (10/3/0), and leaderboard', async () => {
+    // Over 1 has already started (seeded balls in over 1) -> must be locked (409)
+    const locked = await jsonReq('/api/matches/demo/predictions', {
+      method: 'POST',
+      body: { innings: 1, over: 1, bucket: '6-10' },
+      token: fanToken
+    });
+    assert.equal(locked.status, 409);
+
+    // Invalid bucket -> 400
+    const badBucket = await jsonReq('/api/matches/demo/predictions', {
+      method: 'POST',
+      body: { innings: 1, over: 2, bucket: '100+' },
+      token: fanToken
+    });
+    assert.equal(badBucket.status, 400);
+
+    // Fan 1 predicts 11+ for Over 2, Fan 2 predicts 6-10 for Over 2
+    const p1 = await jsonReq('/api/matches/demo/predictions', {
+      method: 'POST',
+      body: { innings: 1, over: 2, bucket: '11+' },
+      token: fanToken
+    });
+    assert.equal(p1.status, 201);
+
+    // Double prediction -> 409
+    const dupP1 = await jsonReq('/api/matches/demo/predictions', {
+      method: 'POST',
+      body: { innings: 1, over: 2, bucket: '0-5' },
+      token: fanToken
+    });
+    assert.equal(dupP1.status, 409);
+
+    const p2 = await jsonReq('/api/matches/demo/predictions', {
+      method: 'POST',
+      body: { innings: 1, over: 2, bucket: '6-10' },
+      token: fan2Token
+    });
+    assert.equal(p2.status, 201);
+
+    // Finish Over 1 (seeded 3 legal + 1 forced four = 4 legal -> need 2 more legal balls)
+    await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '1' }, token: adminToken });
+    await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '1' }, token: adminToken });
+
+    // Bowl Over 2 with 6 x 2 runs = 12 runs -> bucket '11+' (Fan 1 gets 10 pts, Fan 2 gets 3 pts!)
+    for (let i = 0; i < 6; i += 1) {
+      await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '2' }, token: adminToken });
+    }
+
+    const lb = await jsonReq('/api/matches/demo/leaderboard');
+    assert.equal(lb.status, 200);
+    assert.equal(lb.data.leaderboard[0].name, 'Fan One');
+    assert.equal(lb.data.leaderboard[0].points, 10);
+    assert.equal(lb.data.leaderboard[1].name, 'Fan Two');
+    assert.equal(lb.data.leaderboard[1].points, 3);
+  });
+
+  it('chat enforces AI moderation (422) and rate limit (5 per 10s -> 429)', async () => {
+    const abusive = await jsonReq('/api/matches/demo/chat', {
+      method: 'POST',
+      body: { text: 'shut up you asshole idiot' },
+      token: fanToken
+    });
+    assert.equal(abusive.status, 422);
+
+    // Send 4 more valid messages (abusive counted as 1st attempt in window = 5 total)
+    const fresh = await jsonReq('/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'chatter@test.com', password: 'password123', name: 'Chatter' }
+    });
+    const chatToken = fresh.data.token;
+
+    for (let i = 1; i <= 5; i += 1) {
+      const ok = await jsonReq('/api/matches/demo/chat', {
+        method: 'POST',
+        body: { text: `Go team! Cheer #${i}` },
+        token: chatToken
+      });
+      assert.equal(ok.status, 201);
+    }
+
+    const limited = await jsonReq('/api/matches/demo/chat', {
+      method: 'POST',
+      body: { text: 'Too fast message #6' },
+      token: chatToken
+    });
+    assert.equal(limited.status, 429);
+  });
+
+  it('POST /api/matches/:id/ask returns grounded answers and refuses out-of-scope', async () => {
+    const topRes = await jsonReq('/api/matches/demo/ask', {
+      method: 'POST',
+      body: { question: 'Who is the top scorer?' }
+    });
+    assert.equal(topRes.status, 200);
+    assert.equal(topRes.data.refused, false);
+    assert.ok(topRes.data.answer.length > 10);
+
+    const weatherRes = await jsonReq('/api/matches/demo/ask', {
+      method: 'POST',
+      body: { question: 'What is the weather forecast tomorrow?' }
+    });
+    assert.equal(weatherRes.status, 200);
+    assert.equal(weatherRes.data.refused, true);
+  });
+
+  it('WebSocket /ws?matchId=demo&since=<seq> replays missed balls before live ones', async () => {
+    const beforeBalls = await jsonReq('/api/matches/demo/balls?since=0');
+    const replayFrom = beforeBalls.data.lastSeq - 3;
+
+    const received = [];
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`${wsBase}/ws?matchId=demo&since=${replayFrom}`);
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error('WS replay timed out'));
+      }, 4000);
+
+      ws.on('message', async (raw) => {
+        const msg = JSON.parse(String(raw));
+        received.push(msg);
+
+        if (msg.type === 'replay_complete') {
+          // Trigger one live ball after replay completes
+          await jsonReq('/api/matches/demo/simulate', {
+            method: 'POST',
+            body: { event: '6' },
+            token: adminToken
+          });
+        }
+
+        if (msg.type === 'ball' && !msg.replayed) {
+          clearTimeout(timer);
+          ws.close();
+          resolve();
+        }
+      });
+
+      ws.on('error', reject);
+    });
+
+    const balls = received.filter((m) => m.type === 'ball');
+    assert.ok(balls.length === 4, `Expected 3 replayed + 1 live ball, got ${balls.length}`);
+    assert.equal(balls[0].seq, replayFrom + 1);
+    assert.equal(balls[1].seq, replayFrom + 2);
+    assert.equal(balls[2].seq, replayFrom + 3);
+    assert.equal(balls[3].seq, replayFrom + 4);
+    assert.equal(balls[3].replayed, undefined);
+  });
+});

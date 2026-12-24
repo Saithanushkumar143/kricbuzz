@@ -1,0 +1,174 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildMatchFacts,
+  calculateRunRate,
+  computeScorecard,
+  DEFAULT_ROSTERS,
+  formatOvers,
+  getBucketForRuns,
+  scorePrediction
+} from '../server/cricket.js';
+import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
+import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
+
+function makeTestMatch() {
+  return {
+    id: 'unit-match',
+    title: 'IND vs AUS',
+    venue: 'Test Ground',
+    format: 'T5',
+    overs_limit: 5,
+    status: 'live',
+    cycle: 1,
+    team_a: DEFAULT_ROSTERS.india.name,
+    team_a_short: DEFAULT_ROSTERS.india.short,
+    team_b: DEFAULT_ROSTERS.australia.name,
+    team_b_short: DEFAULT_ROSTERS.australia.short,
+    batting_first: 'IND',
+    batting_second: 'AUS',
+    team_a_roster: JSON.stringify(DEFAULT_ROSTERS.india.players),
+    team_b_roster: JSON.stringify(DEFAULT_ROSTERS.australia.players)
+  };
+}
+
+describe('Cricket scoring engine', () => {
+  it('formats overs using legal balls only', () => {
+    assert.equal(formatOvers(0), '0.0');
+    assert.equal(formatOvers(1), '0.1');
+    assert.equal(formatOvers(5), '0.5');
+    assert.equal(formatOvers(6), '1.0');
+    assert.equal(formatOvers(13), '2.1');
+  });
+
+  it('calculates run rate accurately including 0 balls edge case', () => {
+    assert.equal(calculateRunRate(0, 0), 0);
+    assert.equal(calculateRunRate(12, 6), 12);
+    assert.equal(calculateRunRate(25, 12), 12.5);
+    assert.equal(calculateRunRate(10, 3), 20);
+  });
+
+  it('does not count wides or no-balls as legal balls in overs', () => {
+    const match = makeTestMatch();
+    const balls = [
+      {
+        seq: 1, cycle: 1, innings: 1, over_num: 1, ball_in_over: 1, legal_ball_num: 1, is_legal: 1,
+        batter: 'Rohit Sharma', non_striker: 'Yashasvi Jaiswal', bowler: 'Pat Cummins',
+        runs_batter: 4, runs_extras: 0, runs_total: 4, extra_type: null, is_wicket: 0,
+        score_runs: 4, score_wickets: 0, overs_display: '0.1', run_rate: 24, description: 'Four'
+      },
+      {
+        seq: 2, cycle: 1, innings: 1, over_num: 1, ball_in_over: 1, legal_ball_num: 1, is_legal: 0,
+        batter: 'Yashasvi Jaiswal', non_striker: 'Rohit Sharma', bowler: 'Pat Cummins',
+        runs_batter: 0, runs_extras: 1, runs_total: 1, extra_type: 'wide', is_wicket: 0,
+        score_runs: 5, score_wickets: 0, overs_display: '0.1', run_rate: 30, description: 'Wide'
+      },
+      {
+        seq: 3, cycle: 1, innings: 1, over_num: 1, ball_in_over: 1, legal_ball_num: 1, is_legal: 0,
+        batter: 'Rohit Sharma', non_striker: 'Yashasvi Jaiswal', bowler: 'Pat Cummins',
+        runs_batter: 2, runs_extras: 1, runs_total: 3, extra_type: 'noball', is_wicket: 0,
+        score_runs: 8, score_wickets: 0, overs_display: '0.1', run_rate: 48, description: 'No ball'
+      },
+      {
+        seq: 4, cycle: 1, innings: 1, over_num: 1, ball_in_over: 2, legal_ball_num: 2, is_legal: 1,
+        batter: 'Rohit Sharma', non_striker: 'Yashasvi Jaiswal', bowler: 'Pat Cummins',
+        runs_batter: 6, runs_extras: 0, runs_total: 6, extra_type: null, is_wicket: 0,
+        score_runs: 14, score_wickets: 0, overs_display: '0.2', run_rate: 42, description: 'Six'
+      }
+    ];
+    const sc = computeScorecard(match, balls);
+    assert.equal(sc.activeInnings.runs, 14);
+    assert.equal(sc.activeInnings.wickets, 0);
+    assert.equal(sc.activeInnings.legalBalls, 2);
+    assert.equal(sc.activeInnings.overs, '0.2');
+    assert.equal(sc.activeInnings.runRate, 42);
+    assert.equal(sc.activeInnings.extras.wides, 1);
+    assert.equal(sc.activeInnings.extras.noBalls, 1);
+    assert.equal(sc.activeInnings.extras.total, 2);
+  });
+
+  it('scores predictions accurately: 10 exact, 3 adjacent, 0 otherwise', () => {
+    assert.equal(getBucketForRuns(0), '0-5');
+    assert.equal(getBucketForRuns(5), '0-5');
+    assert.equal(getBucketForRuns(6), '6-10');
+    assert.equal(getBucketForRuns(10), '6-10');
+    assert.equal(getBucketForRuns(11), '11+');
+    assert.equal(getBucketForRuns(24), '11+');
+
+    assert.equal(scorePrediction('0-5', 4).points, 10);
+    assert.equal(scorePrediction('0-5', 8).points, 3);
+    assert.equal(scorePrediction('0-5', 14).points, 0);
+    assert.equal(scorePrediction('6-10', 9).points, 10);
+    assert.equal(scorePrediction('6-10', 2).points, 3);
+    assert.equal(scorePrediction('6-10', 18).points, 3);
+    assert.equal(scorePrediction('11+', 15).points, 10);
+    assert.equal(scorePrediction('11+', 7).points, 3);
+    assert.equal(scorePrediction('11+', 3).points, 0);
+  });
+});
+
+describe('SlidingWindowRateLimiter', () => {
+  it('allows 5 messages in 10 seconds and blocks the 6th', () => {
+    const limiter = new SlidingWindowRateLimiter(5, 10_000);
+    const t0 = 1000;
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(limiter.check('u1:demo', t0 + i * 100).allowed, true);
+    }
+    const sixth = limiter.check('u1:demo', t0 + 500);
+    assert.equal(sixth.allowed, false);
+    assert.ok(sixth.retryAfterSec >= 1);
+
+    // After 10s window slides past t0, another message succeeds
+    assert.equal(limiter.check('u1:demo', t0 + 10_001).allowed, true);
+  });
+});
+
+describe('AI grounding, guardrails, moderation & summary', () => {
+  const ai = createAIService();
+
+  it('catches invented numbers via verifyAnswerNumbers', () => {
+    const facts = { topScorers: [{ name: 'Rohit Sharma', runs: 28, balls: 14, strikeRate: 200 }] };
+    assert.equal(verifyAnswerNumbers('Rohit Sharma scored 28 off 14 balls.', facts).valid, true);
+    const hallucinated = verifyAnswerNumbers('Rohit Sharma scored 52 off 14 balls.', facts);
+    assert.equal(hallucinated.valid, false);
+    assert.equal(hallucinated.invalidNumber, '52');
+  });
+
+  it('blocks abusive chat messages and allows normal cricket banter', async () => {
+    assert.equal((await ai.moderateChat('What a fantastic yorker by Bumrah!')).allowed, true);
+    assert.equal((await ai.moderateChat('Bad over, come back stronger!')).allowed, true);
+    assert.equal((await ai.moderateChat('you are such a f*cking idiot')).allowed, false);
+    assert.equal((await ai.moderateChat('free crypto double your money bit.ly/scam')).allowed, false);
+  });
+
+  it('answers grounded top scorer question and refuses out-of-scope questions', async () => {
+    const match = makeTestMatch();
+    const sc = computeScorecard(match, [
+      {
+        seq: 1, cycle: 1, innings: 1, over_num: 1, ball_in_over: 1, legal_ball_num: 1, is_legal: 1,
+        batter: 'Rohit Sharma', non_striker: 'Yashasvi Jaiswal', bowler: 'Pat Cummins',
+        runs_batter: 6, runs_extras: 0, runs_total: 6, extra_type: null, is_wicket: 0,
+        score_runs: 6, score_wickets: 0, overs_display: '0.1', run_rate: 36, description: 'Six!'
+      },
+      {
+        seq: 2, cycle: 1, innings: 1, over_num: 1, ball_in_over: 2, legal_ball_num: 2, is_legal: 1,
+        batter: 'Rohit Sharma', non_striker: 'Yashasvi Jaiswal', bowler: 'Pat Cummins',
+        runs_batter: 4, runs_extras: 0, runs_total: 4, extra_type: null, is_wicket: 0,
+        score_runs: 10, score_wickets: 0, overs_display: '0.2', run_rate: 30, description: 'Four!'
+      }
+    ]);
+    const facts = buildMatchFacts(sc);
+
+    const ans = await ai.askMatch('Who is the top scorer?', facts);
+    assert.equal(ans.refused, false);
+    assert.match(ans.answer, /Rohit Sharma/);
+    assert.match(ans.answer, /10/);
+
+    const refused = await ai.askMatch('What is the weather forecast tomorrow?', facts);
+    assert.equal(refused.refused, true);
+    assert.match(refused.answer, /can't answer/i);
+
+    const sum = buildGroundedInningsSummary(sc.innings[0]);
+    assert.equal(sum.highlights.length, 3);
+  });
+});
