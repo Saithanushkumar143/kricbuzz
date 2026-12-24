@@ -1,0 +1,85 @@
+import express from 'express';
+import cors from 'cors';
+import { answerRealMatchQuestion, createWorldMatchesService } from '../server/worldMatches.js';
+import { createAIService } from '../server/ai.js';
+import { createApp } from '../server/app.js';
+import { createSimulator } from '../server/simulator.js';
+import { createPubSub } from '../server/pubsub.js';
+
+const worldMatchesService = createWorldMatchesService();
+const ai = createAIService();
+
+let fullAppPromise = null;
+
+async function getFullApp() {
+  if (fullAppPromise) return fullAppPromise;
+
+  fullAppPromise = (async () => {
+    try {
+      const { createDatabase } = await import('../server/db.js');
+      const db = createDatabase('/tmp/krikbuzz.db');
+      const pubsub = await createPubSub({ redisUrl: process.env.REDIS_URL || '' });
+      const wsHub = {
+        broadcast: () => {},
+        getStats: () => ({ totalConnections: 0, byMatch: {}, pubsubMode: 'serverless' })
+      };
+      const simulator = createSimulator({ db, wsHub, ai });
+      return createApp({ db, wsHub, simulator, ai, pubsub });
+    } catch (err) {
+      console.warn('[vercel] SQLite/full app unavailable, falling back to real-world live routes:', err.message);
+      const fallback = express();
+      fallback.use(cors());
+      fallback.use(express.json({ limit: '256kb' }));
+
+      fallback.get('/api/health', (_req, res) => {
+        res.json({ status: 'ok', runtime: 'vercel-serverless', sqlite: false, wsSupported: false });
+      });
+
+      fallback.get('/api/world-matches', async (req, res) => {
+        const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+        res.json(await worldMatchesService.getWorldMatches({ forceRefresh }));
+      });
+
+      fallback.get('/api/world-matches/:id', async (req, res) => {
+        try {
+          const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+          const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh });
+          res.json({ match: detail });
+        } catch (e) {
+          res.status(502).json({ error: `Unable to fetch live match ${req.params.id}: ${e.message}` });
+        }
+      });
+
+      fallback.post('/api/world-matches/:id/ask', async (req, res) => {
+        const question = String(req.body?.question || '').trim();
+        if (!question) return res.status(400).json({ error: 'question is required' });
+        try {
+          const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh: false });
+          res.json({ ...answerRealMatchQuestion(question, detail), source: 'espncricinfo_live_json', updatedAt: detail.updatedAt });
+        } catch (e) {
+          res.status(502).json({ error: `Unable to query live match: ${e.message}` });
+        }
+      });
+
+      fallback.get('/api/matches', (_req, res) => res.json({ matches: [] }));
+      fallback.get('/api/matches/:id/balls', (_req, res) => res.json({ balls: [], lastSeq: 0 }));
+      fallback.get('/api/matches/:id/chat', (_req, res) => res.json({ messages: [] }));
+      fallback.get('/api/matches/:id/leaderboard', (_req, res) => res.json({ leaderboard: [] }));
+      fallback.get('/api/matches/:id/summaries', (_req, res) => res.json({ summaries: [] }));
+      fallback.get('/api/matches/:id/predictions', (_req, res) => res.json({ predictions: [], history: [], totalPoints: 0 }));
+      fallback.use('/api/*', (_req, res) => {
+        res.status(503).json({
+          error: 'Persistent Demo Sim / Auth / Chat requires the stateful backend (e.g. Render/Railway with Dockerfile). Real world live scores work right here!'
+        });
+      });
+      return fallback;
+    }
+  })();
+
+  return fullAppPromise;
+}
+
+export default async function handler(req, res) {
+  const app = await getFullApp();
+  return app(req, res);
+}

@@ -457,21 +457,23 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
   });
 
   // --- Serve built Vite SPA in production / unified start ---
-  const distDir = path.join(ROOT_DIR, 'dist');
-  if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  } else {
-    app.get('/', (_req, res) => {
-      res.json({
-        name: 'Krikbuzz Live API',
-        status: 'ok',
-        hint: 'Run "npm run build" to serve the web client from this port.'
+  if (!process.env.VERCEL) {
+    const distDir = path.join(ROOT_DIR, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
+        res.sendFile(path.join(distDir, 'index.html'));
       });
-    });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({
+          name: 'Krikbuzz Live API',
+          status: 'ok',
+          hint: 'Run "npm run build" to serve the web client from this port.'
+        });
+      });
+    }
   }
 
   // Error handler

@@ -135,7 +135,13 @@ export default function MatchesDirectoryView({
 
       {groups.length === 0 ? (
         <div className="state-box">
-          <span>No matches match your filter right now.</span>
+          <span>
+            {worldData?.error
+              ? worldData.error
+              : activeTab === 'upcoming'
+              ? 'No upcoming matches listed in the live feed right now. Check Live or For you!'
+              : 'No matches match your filter right now.'}
+          </span>
           <button type="button" className="btn-primary" onClick={onRefresh}>
             Refresh Matches
           </button>

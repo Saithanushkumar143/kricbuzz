@@ -24,9 +24,19 @@ export function useMatchSocket(matchId, initialSince, handlers) {
 
     function connect() {
       if (closedByUser) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const since = lastSeqRef.current;
-      const url = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+      const customWs = (import.meta.env.VITE_WS_URL || '').replace(/\/$/, '');
+      const customApi = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+      let wsBase;
+      if (customWs) {
+        wsBase = customWs;
+      } else if (customApi) {
+        wsBase = customApi.replace(/^http/i, 'ws');
+      } else {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        wsBase = `${protocol}//${window.location.host}`;
+      }
+      const url = `${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
 
       setStatus(attempt > 0 ? 'reconnecting' : 'connecting');
 

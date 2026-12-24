@@ -96,7 +96,9 @@ export default function App() {
       if (Array.isArray(data.matches) && data.matches.length > 0) {
         setSelectedRealId((curr) => curr || data.matches[0].id);
       }
-    } catch { /* ignore */ } finally {
+    } catch (err) {
+      setWorldData((curr) => curr || { matches: [], liveConnected: false, error: `Could not load live API (${err.message}).` });
+    } finally {
       setWorldLoading(false);
     }
   }, []);
