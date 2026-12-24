@@ -1,0 +1,453 @@
+import express from 'express';
+import cors from 'cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import { config, ROOT_DIR } from './config.js';
+import { hashPassword, makeAuthMiddleware, sanitizeUser, signToken, verifyPassword } from './auth.js';
+import {
+  buildMatchFacts,
+  computeScorecard,
+  isOverLocked,
+  isValidBucket,
+  PREDICTION_BUCKETS
+} from './cricket.js';
+import { SlidingWindowRateLimiter } from './rateLimit.js';
+
+function formatMatchListItem(match, db) {
+  const cycleBalls = db.getCycleBalls(match.id, match.cycle);
+  const scorecard = computeScorecard(match, cycleBalls);
+  return {
+    id: match.id,
+    title: match.title,
+    teamA: match.team_a,
+    teamAShort: match.team_a_short,
+    teamB: match.team_b,
+    teamBShort: match.team_b_short,
+    venue: match.venue,
+    format: match.format,
+    oversLimit: match.overs_limit,
+    status: scorecard.phase === 'completed' ? 'completed' : match.status,
+    phase: scorecard.phase,
+    cycle: match.cycle,
+    lastSeq: scorecard.lastSeq,
+    resultText: scorecard.resultText,
+    score: `${scorecard.activeInnings.battingShort} ${scorecard.activeInnings.runs}/${scorecard.activeInnings.wickets} (${scorecard.activeInnings.overs})`,
+    activeInnings: scorecard.activeInnings,
+    inningsSummary: scorecard.innings.map((i) => ({
+      innings: i.innings,
+      team: i.battingTeam,
+      short: i.battingShort,
+      runs: i.runs,
+      wickets: i.wickets,
+      overs: i.overs,
+      completed: i.completed
+    }))
+  };
+}
+
+export function createApp({ db, wsHub, simulator, ai, pubsub }) {
+  const app = express();
+  const { optionalAuth, requireAuth, requireRole } = makeAuthMiddleware(db);
+  const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
+
+  // Clean up old rate limit buckets periodically
+  const pruneTimer = setInterval(() => chatRateLimiter.prune(), 60_000);
+  pruneTimer.unref?.();
+
+  app.use(cors());
+  app.use(express.json({ limit: '256kb' }));
+
+  // Basic security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // --- Health (Required contract) ---
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      instanceId: config.instanceId,
+      pubsubMode: pubsub?.getMode?.() || 'memory',
+      aiProvider: ai.getProviderName(),
+      ws: wsHub?.getStats?.() || { totalConnections: 0 },
+      simulator: simulator?.getStatus?.() || { running: false }
+    });
+  });
+
+  // --- Auth (Required contract + M1) ---
+  app.post('/api/auth/signup', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const name = String(req.body?.name || '').trim();
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Valid email is required' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+    if (name.length < 2 || name.length > 60) {
+      return res.status(400).json({ error: 'Name must be between 2 and 60 characters' });
+    }
+    if (db.getUserByEmail(email)) {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
+
+    // Security: Always assign 'fan' role on public signup — ignore any client-supplied role!
+    const created = db.createUser({
+      email,
+      name,
+      passwordHash: hashPassword(password),
+      role: 'fan'
+    });
+    const user = sanitizeUser(created);
+    const token = signToken({ sub: user.id, email: user.email, role: user.role });
+
+    return res.status(201).json({ token, user });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+    const existing = db.getUserByEmail(email);
+    if (!existing || !verifyPassword(password, existing.password_hash)) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    const user = sanitizeUser(existing);
+    const token = signToken({ sub: user.id, email: user.email, role: user.role });
+    return res.json({ token, user });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  // --- Matches & Balls (Required contract + M2) ---
+  app.get('/api/matches', (_req, res) => {
+    const list = db.listMatches().map((m) => formatMatchListItem(m, db));
+    res.json({ matches: list });
+  });
+
+  app.get('/api/matches/:id', (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    const cycleBalls = db.getCycleBalls(match.id, match.cycle);
+    const scorecard = computeScorecard(match, cycleBalls);
+    const summaries = db.getInningsSummaries(match.id, match.cycle);
+    res.json({
+      match: formatMatchListItem(match, db),
+      scorecard,
+      summaries
+    });
+  });
+
+  app.get('/api/matches/:id/balls', (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    const since = req.query.since !== undefined ? Math.max(0, Number(req.query.since) || 0) : 0;
+    const limit = Math.min(1000, Math.max(1, Number(req.query.limit) || 500));
+    const balls = db.getBallsSince(match.id, since, limit);
+    res.json({
+      matchId: match.id,
+      cycle: match.cycle,
+      since,
+      lastSeq: db.getLastSeq(match.id),
+      balls
+    });
+  });
+
+  app.get('/api/matches/:id/summaries', (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    res.json({ summaries: db.getInningsSummaries(match.id, match.cycle) });
+  });
+
+  // --- Predictions & Leaderboard (Required contract + M4) ---
+  app.get('/api/matches/:id/predictions', optionalAuth, (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    const cycleBalls = db.getCycleBalls(match.id, match.cycle);
+    const scorecard = computeScorecard(match, cycleBalls);
+    const myPredictions = req.user ? db.getUserPredictions(match.id, req.user.id, match.cycle) : [];
+    const allHistory = req.user ? db.getUserPredictions(match.id, req.user.id, null) : [];
+    const totalPoints = allHistory.filter((p) => p.scored).reduce((acc, p) => acc + (p.points || 0), 0);
+
+    res.json({
+      matchId: match.id,
+      cycle: match.cycle,
+      buckets: PREDICTION_BUCKETS,
+      currentInnings: scorecard.currentInnings,
+      currentOver: scorecard.currentOver,
+      nextPredictableOver: scorecard.nextPredictableOver,
+      predictions: myPredictions,
+      history: allHistory.slice(0, 20),
+      totalPoints
+    });
+  });
+
+  app.post('/api/matches/:id/predictions', requireAuth, (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const innings = Number(req.body?.innings);
+    const over = Number(req.body?.over);
+    const bucket = String(req.body?.bucket || '').trim();
+
+    if (![1, 2].includes(innings)) {
+      return res.status(400).json({ error: 'innings must be 1 or 2' });
+    }
+    if (!Number.isInteger(over) || over < 1 || over > match.overs_limit) {
+      return res.status(400).json({ error: `over must be an integer between 1 and ${match.overs_limit}` });
+    }
+    if (!isValidBucket(bucket)) {
+      return res.status(400).json({ error: 'bucket must be one of: 0-5, 6-10, 11+' });
+    }
+
+    const cycleBalls = db.getCycleBalls(match.id, match.cycle);
+    const scorecard = computeScorecard(match, cycleBalls);
+    if (isOverLocked(scorecard, cycleBalls, innings, over)) {
+      return res.status(409).json({
+        error: `Over ${over} (Innings ${innings}) has already started and is locked`,
+        code: 'OVER_LOCKED'
+      });
+    }
+
+    try {
+      const created = db.createPrediction({
+        matchId: match.id,
+        cycle: match.cycle,
+        userId: req.user.id,
+        innings,
+        over,
+        bucket
+      });
+
+      const prediction = {
+        id: created.id,
+        matchId: created.match_id,
+        cycle: created.cycle,
+        userId: created.user_id,
+        innings: created.innings,
+        over: created.over_num,
+        bucket: created.bucket,
+        scored: false,
+        points: null,
+        createdAt: created.created_at
+      };
+
+      // Broadcast updated leaderboard row count
+      wsHub?.broadcast?.(match.id, {
+        type: 'leaderboard',
+        matchId: match.id,
+        leaderboard: db.getLeaderboard(match.id)
+      });
+
+      return res.status(201).json({ prediction });
+    } catch (err) {
+      if (String(err.message).includes('UNIQUE')) {
+        return res.status(409).json({
+          error: `You already submitted a prediction for Innings ${innings}, Over ${over}`,
+          code: 'DUPLICATE_PREDICTION'
+        });
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/matches/:id/leaderboard', (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    res.json({
+      matchId: match.id,
+      leaderboard: db.getLeaderboard(match.id)
+    });
+  });
+
+  // --- Fan Chat (Required contract + M5) ---
+  app.get('/api/matches/:id/chat', (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    res.json({
+      matchId: match.id,
+      messages: db.getRecentChat(match.id, limit)
+    });
+  });
+
+  app.post('/api/matches/:id/chat', requireAuth, async (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const text = String(req.body?.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Chat message text is required' });
+    }
+
+    // 1. Sliding-window rate limit (5 messages per 10 seconds per user+match)
+    const rateKey = `${req.user.id}:${match.id}`;
+    const limitCheck = chatRateLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+      return res.status(429).json({
+        error: `Rate limit exceeded: max ${config.chatRateLimitMax} messages per ${config.chatRateLimitWindowMs / 1000} seconds. Try again in ${limitCheck.retryAfterSec}s.`,
+        code: 'RATE_LIMITED',
+        retryAfterSec: limitCheck.retryAfterSec
+      });
+    }
+
+    // 2. AI Moderation (returns HTTP 422 on abusive content)
+    const mod = await ai.moderateChat(text);
+    if (!mod.allowed) {
+      return res.status(422).json({
+        error: mod.reason || 'Message blocked by moderation',
+        code: 'MODERATION_BLOCKED',
+        source: mod.source
+      });
+    }
+
+    // 3. Persist & broadcast in realtime
+    const message = db.insertChatMessage({
+      matchId: match.id,
+      userId: req.user.id,
+      userName: req.user.name,
+      userRole: req.user.role,
+      text
+    });
+
+    wsHub?.broadcast?.(match.id, {
+      type: 'chat',
+      matchId: match.id,
+      message
+    });
+
+    return res.status(201).json({ message });
+  });
+
+  // --- Ask the Match (Required contract + M6b) ---
+  app.post('/api/matches/:id/ask', async (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const question = String(req.body?.question || '').trim();
+    if (!question) {
+      return res.status(400).json({ error: 'question is required' });
+    }
+    if (question.length > 400) {
+      return res.status(400).json({ error: 'question must be 400 characters or fewer' });
+    }
+
+    const cycleBalls = db.getCycleBalls(match.id, match.cycle);
+    const scorecard = computeScorecard(match, cycleBalls);
+    const facts = buildMatchFacts(scorecard);
+    const result = await ai.askMatch(question, facts);
+
+    return res.json({
+      answer: result.answer,
+      refused: Boolean(result.refused),
+      source: result.source,
+      citations: result.citations || []
+    });
+  });
+
+  // --- Admin Simulation Control (Required contract: admin only!) ---
+  app.post('/api/matches/:id/simulate', requireAuth, requireRole('admin'), (req, res) => {
+    const match = db.getMatch(req.params.id);
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+
+    const action = String(req.body?.action || 'ball').toLowerCase();
+    const forcedEvent = req.body?.event ? String(req.body.event).toLowerCase() : null;
+
+    if (action === 'pause') {
+      return res.json({ status: 'ok', simulator: simulator.pause() });
+    }
+    if (action === 'resume') {
+      return res.json({ status: 'ok', simulator: simulator.resume() });
+    }
+    if (action === 'interval') {
+      return res.json({ status: 'ok', simulator: simulator.setIntervalMs(req.body?.intervalMs) });
+    }
+    if (action === 'reset') {
+      const scorecard = simulator.resetMatch(match.id);
+      return res.json({ status: 'ok', scorecard, simulator: simulator.getStatus() });
+    }
+    if (action === 'over') {
+      const results = [];
+      for (let i = 0; i < 6; i += 1) {
+        const step = simulator.advanceBall(match.id, null, { autoLoop: true });
+        if (!step) break;
+        results.push(step.ball);
+      }
+      const lastBalls = db.getCycleBalls(match.id, db.getMatch(match.id).cycle);
+      return res.json({
+        status: 'ok',
+        ballsEmitted: results.length,
+        lastBall: results[results.length - 1] || null,
+        scorecard: computeScorecard(db.getMatch(match.id), lastBalls)
+      });
+    }
+
+    const allowedEvents = ['dot', '0', '1', '2', '3', '4', '6', 'wicket', 'wide', 'noball'];
+    const event = forcedEvent && allowedEvents.includes(forcedEvent) ? forcedEvent : null;
+    const outcome = simulator.advanceBall(match.id, event, { autoLoop: true });
+    if (!outcome) return res.status(400).json({ error: 'Could not simulate next ball' });
+
+    return res.json({
+      status: 'ok',
+      ball: outcome.ball,
+      scorecard: outcome.scorecard,
+      scoredOvers: outcome.scoredOvers
+    });
+  });
+
+  // --- Bonus: Push notification subscription registration ---
+  app.post('/api/matches/:id/push-subscribe', optionalAuth, (req, res) => {
+    const sub = req.body?.subscription;
+    if (!sub?.endpoint) {
+      return res.status(400).json({ error: 'Valid push subscription with endpoint is required' });
+    }
+    db.savePushSubscription({
+      userId: req.user?.id || null,
+      matchId: req.params.id,
+      endpoint: sub.endpoint,
+      subscription: sub
+    });
+    res.status(201).json({ status: 'subscribed' });
+  });
+
+  // --- Serve built Vite SPA in production / unified start ---
+  const distDir = path.join(ROOT_DIR, 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    app.get('/', (_req, res) => {
+      res.json({
+        name: 'Krikbuzz Live API',
+        status: 'ok',
+        hint: 'Run "npm run build" to serve the web client from this port.'
+      });
+    });
+  }
+
+  // Error handler
+  app.use((err, _req, res, _next) => {
+    console.error('[api] Unhandled error:', err);
+    if (err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Invalid JSON payload' });
+    }
+    res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}
