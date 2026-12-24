@@ -92,31 +92,39 @@ export function sanitizeUser(userRow) {
 }
 
 export function makeAuthMiddleware(db) {
-  const optionalAuth = (req, _res, next) => {
-    const token = extractBearerToken(req);
-    if (!token) return next();
-    const payload = verifyToken(token);
-    if (!payload?.sub) return next();
-    const user = db.getUserById(payload.sub);
-    if (user) req.user = sanitizeUser(user);
-    next();
+  const optionalAuth = async (req, _res, next) => {
+    try {
+      const token = extractBearerToken(req);
+      if (!token) return next();
+      const payload = verifyToken(token);
+      if (!payload?.sub) return next();
+      const user = await db.getUserById(payload.sub);
+      if (user) req.user = sanitizeUser(user);
+      next();
+    } catch (err) {
+      next(err);
+    }
   };
 
-  const requireAuth = (req, res, next) => {
-    const token = extractBearerToken(req);
-    if (!token) {
-      return res.status(401).json({ error: 'Authentication required' });
+  const requireAuth = async (req, res, next) => {
+    try {
+      const token = extractBearerToken(req);
+      if (!token) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      const payload = verifyToken(token);
+      if (!payload?.sub) {
+        return res.status(401).json({ error: 'Invalid or expired token' });
+      }
+      const user = await db.getUserById(payload.sub);
+      if (!user) {
+        return res.status(401).json({ error: 'Account not found' });
+      }
+      req.user = sanitizeUser(user);
+      next();
+    } catch (err) {
+      next(err);
     }
-    const payload = verifyToken(token);
-    if (!payload?.sub) {
-      return res.status(401).json({ error: 'Invalid or expired token' });
-    }
-    const user = db.getUserById(payload.sub);
-    if (!user) {
-      return res.status(401).json({ error: 'Account not found' });
-    }
-    req.user = sanitizeUser(user);
-    next();
   };
 
   const requireRole = (...roles) => (req, res, next) => {

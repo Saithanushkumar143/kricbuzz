@@ -8,7 +8,7 @@ export function createSimulator({ db, wsHub, ai }) {
   let running = false;
   let inFlight = false;
 
-  function scoreOverIfComplete(match, prevScorecard, nextScorecard) {
+  async function scoreOverIfComplete(match, prevScorecard, nextScorecard) {
     const events = [];
     for (const innIdx of [0, 1]) {
       const nextInn = nextScorecard.innings[innIdx];
@@ -17,7 +17,7 @@ export function createSimulator({ db, wsHub, ai }) {
         if (!ov.completed) continue;
         const wasCompleted = prevInn.overSummaries.some((p) => p.over === ov.over && p.completed);
         if (!wasCompleted) {
-          const scored = db.scoreCompletedOverPredictions(match.id, match.cycle, nextInn.innings, ov.over, ov.runs);
+          const scored = await db.scoreCompletedOverPredictions(match.id, match.cycle, nextInn.innings, ov.over, ov.runs);
           events.push({
             innings: nextInn.innings,
             over: ov.over,
@@ -33,8 +33,8 @@ export function createSimulator({ db, wsHub, ai }) {
 
   function triggerInningsSummaryAsync(matchId, cycle, inningsData) {
     ai.generateInningsSummary(inningsData)
-      .then((summaryObj) => {
-        const saved = db.saveInningsSummary({
+      .then(async (summaryObj) => {
+        const saved = await db.saveInningsSummary({
           matchId,
           cycle,
           innings: inningsData.innings,
@@ -59,8 +59,8 @@ export function createSimulator({ db, wsHub, ai }) {
 
   function triggerCommentaryAsync(matchId, ball) {
     ai.generateBallCommentary(ball)
-      .then(({ commentary, source }) => {
-        db.updateBallCommentary(matchId, ball.seq, commentary, source);
+      .then(async ({ commentary, source }) => {
+        await db.updateBallCommentary(matchId, ball.seq, commentary, source);
         wsHub.broadcast(matchId, {
           type: 'commentary',
           matchId,
@@ -74,46 +74,39 @@ export function createSimulator({ db, wsHub, ai }) {
       });
   }
 
-  function advanceBall(matchId = 'demo', forcedEvent = null, { autoLoop = true } = {}) {
-    let match = db.getMatch(matchId);
+  async function advanceBall(matchId = 'demo', forcedEvent = null, { autoLoop = true } = {}) {
+    let match = await db.getMatch(matchId);
     if (!match) return null;
 
-    let cycleBalls = db.getCycleBalls(matchId, match.cycle);
+    let cycleBalls = await db.getCycleBalls(matchId, match.cycle);
     let prevScorecard = computeScorecard(match, cycleBalls);
 
-    // If match finished and autoLoop is true (for always-live demo match), start a fresh cycle
-    // while keeping seq strictly increasing forever!
     if (prevScorecard.phase === 'completed') {
       if (!autoLoop) return { completed: true, scorecard: prevScorecard, ball: null };
-      match = db.updateMatchCycle(matchId, Number(match.cycle || 1) + 1, 'live');
+      match = await db.updateMatchCycle(matchId, Number(match.cycle || 1) + 1, 'live');
       cycleBalls = [];
       prevScorecard = computeScorecard(match, cycleBalls);
       wsHub.broadcast(matchId, {
         type: 'cycle_reset',
         matchId,
         cycle: match.cycle,
-        lastSeq: db.getLastSeq(matchId),
+        lastSeq: await db.getLastSeq(matchId),
         scorecard: prevScorecard
       });
     }
 
-    const nextSeq = db.getNextSeq(matchId);
+    const nextSeq = await db.getNextSeq(matchId);
     const rawBall = generateNextDelivery(match, cycleBalls, nextSeq, forcedEvent);
     if (!rawBall) return null;
 
-    // 1. Persist ball synchronously (zero data loss)
-    const savedBall = db.insertBall(rawBall);
-
-    // 2. Recompute scorecard with the new ball
+    const savedBall = await db.insertBall(rawBall);
     const updatedBalls = [...cycleBalls, rawBall];
     const nextScorecard = computeScorecard(match, updatedBalls);
 
-    // If match completed on this ball, update match status (demo loops on next tick!)
     if (nextScorecard.phase === 'completed' && matchId !== 'demo') {
-      db.updateMatchStatus(matchId, 'completed');
+      await db.updateMatchStatus(matchId, 'completed');
     }
 
-    // 3. Broadcast ball IMMEDIATELY (AI commentary runs async and never blocks!)
     wsHub.broadcast(matchId, {
       type: 'ball',
       ...savedBall,
@@ -133,29 +126,17 @@ export function createSimulator({ db, wsHub, ai }) {
       }
     });
 
-    // 4. Score completed over predictions & push leaderboard live
-    const completedEvents = scoreOverIfComplete(match, prevScorecard, nextScorecard);
+    const completedEvents = await scoreOverIfComplete(match, prevScorecard, nextScorecard);
     if (completedEvents.length > 0) {
-      const leaderboard = db.getLeaderboard(matchId);
+      const leaderboard = await db.getLeaderboard(matchId);
       for (const ev of completedEvents) {
-        wsHub.broadcast(matchId, {
-          type: 'prediction_scored',
-          matchId,
-          cycle: match.cycle,
-          ...ev
-        });
+        wsHub.broadcast(matchId, { type: 'prediction_scored', matchId, cycle: match.cycle, ...ev });
       }
-      wsHub.broadcast(matchId, {
-        type: 'leaderboard',
-        matchId,
-        leaderboard
-      });
+      wsHub.broadcast(matchId, { type: 'leaderboard', matchId, leaderboard });
     }
 
-    // 5. Async AI commentary (never blocks step 3!)
     triggerCommentaryAsync(matchId, savedBall);
 
-    // 6. Async AI innings summary (G2) when an innings ends
     for (const idx of [0, 1]) {
       const justEnded = !prevScorecard.innings[idx].completed && nextScorecard.innings[idx].completed;
       if (justEnded) {
@@ -166,11 +147,11 @@ export function createSimulator({ db, wsHub, ai }) {
     return { ball: savedBall, scorecard: nextScorecard, scoredOvers: completedEvents };
   }
 
-  function tick() {
+  async function tick() {
     if (paused || inFlight) return;
     inFlight = true;
     try {
-      advanceBall('demo', null, { autoLoop: true });
+      await advanceBall('demo', null, { autoLoop: true });
     } catch (err) {
       console.error('[simulator] Tick error:', err.message);
     } finally {
@@ -215,16 +196,16 @@ export function createSimulator({ db, wsHub, ai }) {
       return this.getStatus();
     },
 
-    resetMatch(matchId = 'demo') {
-      const match = db.getMatch(matchId);
+    async resetMatch(matchId = 'demo') {
+      const match = await db.getMatch(matchId);
       if (!match) return null;
-      const updated = db.updateMatchCycle(matchId, Number(match.cycle || 1) + 1, 'live');
+      const updated = await db.updateMatchCycle(matchId, Number(match.cycle || 1) + 1, 'live');
       const scorecard = computeScorecard(updated, []);
       wsHub.broadcast(matchId, {
         type: 'cycle_reset',
         matchId,
         cycle: updated.cycle,
-        lastSeq: db.getLastSeq(matchId),
+        lastSeq: await db.getLastSeq(matchId),
         scorecard
       });
       return scorecard;

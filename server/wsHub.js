@@ -3,7 +3,6 @@ import { computeScorecard } from './cricket.js';
 
 export function createWsHub({ server, db, pubsub }) {
   const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
-  // Map<matchId, Set<ClientState>>
   const rooms = new Map();
 
   function getRoom(matchId) {
@@ -30,12 +29,10 @@ export function createWsHub({ server, db, pubsub }) {
     safeSend(client.ws, event.__serialized || JSON.stringify(event));
   }
 
-  // Subscribe to pub/sub fan-out
   const unsubscribe = pubsub.subscribe((matchId, payload) => {
     const room = rooms.get(matchId);
     if (!room || room.size === 0) return;
 
-    // Pre-serialize once per broadcast for fast O(N) fan-out to 50..10,000+ sockets
     const serialized = JSON.stringify(payload);
     const tagged = { ...payload, __serialized: serialized };
 
@@ -45,7 +42,7 @@ export function createWsHub({ server, db, pubsub }) {
     }
   });
 
-  wss.on('connection', (ws, req) => {
+  wss.on('connection', async (ws, req) => {
     let url;
     try {
       url = new URL(req.url || '/ws', 'http://localhost');
@@ -59,13 +56,6 @@ export function createWsHub({ server, db, pubsub }) {
     const hasSince = sinceParam !== null && sinceParam !== '' && !Number.isNaN(Number(sinceParam));
     const sinceSeq = hasSince ? Math.max(0, Math.floor(Number(sinceParam))) : null;
 
-    const match = db.getMatch(matchId);
-    if (!match) {
-      safeSend(ws, JSON.stringify({ type: 'error', error: `Match '${matchId}' not found` }));
-      ws.close(1008, 'Match not found');
-      return;
-    }
-
     const client = {
       ws,
       matchId,
@@ -77,21 +67,13 @@ export function createWsHub({ server, db, pubsub }) {
 
     getRoom(matchId).add(client);
 
-    ws.on('pong', () => {
-      client.isAlive = true;
-    });
-
+    ws.on('pong', () => { client.isAlive = true; });
     ws.on('message', (data) => {
       try {
         const msg = JSON.parse(String(data));
-        if (msg?.type === 'ping') {
-          safeSend(ws, JSON.stringify({ type: 'pong', ts: Date.now() }));
-        }
-      } catch {
-        // Ignore non-JSON frames
-      }
+        if (msg?.type === 'ping') safeSend(ws, JSON.stringify({ type: 'pong', ts: Date.now() }));
+      } catch { /* ignore */ }
     });
-
     ws.on('close', () => {
       const room = rooms.get(matchId);
       if (room) {
@@ -99,21 +81,25 @@ export function createWsHub({ server, db, pubsub }) {
         if (room.size === 0) rooms.delete(matchId);
       }
     });
-
     ws.on('error', () => {
       const room = rooms.get(matchId);
       if (room) room.delete(client);
     });
 
-    // --- Replay-Before-Live Protocol (M3) ---
     try {
+      const match = await db.getMatch(matchId);
+      if (!match) {
+        safeSend(ws, JSON.stringify({ type: 'error', error: `Match '${matchId}' not found` }));
+        ws.close(1008, 'Match not found');
+        return;
+      }
+
       if (hasSince) {
-        // Fetch every missed ball with seq > sinceSeq in ascending order
         let cursor = sinceSeq;
         let replayedCount = 0;
         const BATCH = 500;
         while (true) {
-          const missed = db.getBallsSince(matchId, cursor, BATCH);
+          const missed = await db.getBallsSince(matchId, cursor, BATCH);
           if (missed.length === 0) break;
           for (const ball of missed) {
             safeSend(ws, JSON.stringify({ type: 'ball', ...ball, replayed: true }));
@@ -134,22 +120,12 @@ export function createWsHub({ server, db, pubsub }) {
           })
         );
       } else {
-        // Fresh connection without since: send current scorecard snapshot & set cursor to current lastSeq
-        const currentBalls = db.getCycleBalls(matchId, match.cycle);
+        const currentBalls = await db.getCycleBalls(matchId, match.cycle);
         const scorecard = computeScorecard(match, currentBalls);
         client.lastSentSeq = scorecard.lastSeq;
-        safeSend(
-          ws,
-          JSON.stringify({
-            type: 'snapshot',
-            matchId,
-            lastSeq: scorecard.lastSeq,
-            scorecard
-          })
-        );
+        safeSend(ws, JSON.stringify({ type: 'snapshot', matchId, lastSeq: scorecard.lastSeq, scorecard }));
       }
 
-      // Flush any live events buffered during replay, strictly ordered and deduplicated by seq
       const bufferedBalls = client.buffer
         .filter((e) => e.type === 'ball')
         .sort((a, b) => Number(a.seq) - Number(b.seq));
@@ -173,7 +149,6 @@ export function createWsHub({ server, db, pubsub }) {
     }
   });
 
-  // Heartbeat every 25s to reap dead connections
   const heartbeat = setInterval(() => {
     for (const room of rooms.values()) {
       for (const client of room) {
@@ -183,9 +158,7 @@ export function createWsHub({ server, db, pubsub }) {
           continue;
         }
         client.isAlive = false;
-        if (client.ws.readyState === WebSocket.OPEN) {
-          client.ws.ping();
-        }
+        if (client.ws.readyState === WebSocket.OPEN) client.ws.ping();
       }
     }
   }, 25_000);
@@ -211,11 +184,7 @@ export function createWsHub({ server, db, pubsub }) {
       unsubscribe();
       for (const room of rooms.values()) {
         for (const client of room) {
-          try {
-            client.ws.close(1001, 'Server shutting down');
-          } catch {
-            // ignore
-          }
+          try { client.ws.close(1001, 'Server shutting down'); } catch { /* ignore */ }
         }
       }
       wss.close();

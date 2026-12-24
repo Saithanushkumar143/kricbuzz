@@ -2,6 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import { config } from './config.js';
 import { createDatabase } from './db.js';
+import { createDatabasePostgres } from './dbPostgres.js';
 import { createAIService } from './ai.js';
 import { createPubSub } from './pubsub.js';
 import { createWsHub } from './wsHub.js';
@@ -26,10 +27,23 @@ export async function startServer(overrides = {}) {
   const host = overrides.host ?? config.host;
   const port = overrides.port ?? config.port;
   const dbPath = overrides.dbPath ?? config.dbPath;
+  const databaseUrl = overrides.databaseUrl !== undefined ? overrides.databaseUrl : overrides.dbPath ? '' : config.databaseUrl;
   const simAutostart = overrides.simAutostart ?? config.simAutostart;
   const redisUrl = overrides.redisUrl ?? config.redisUrl;
 
-  const db = createDatabase(dbPath);
+  let db;
+  if (databaseUrl) {
+    try {
+      db = await createDatabasePostgres(databaseUrl);
+      console.log('[db] Connected to Supabase PostgreSQL');
+    } catch (err) {
+      console.warn(`[db] Supabase Postgres unavailable (${err.message}), falling back to local SQLite.`);
+      db = createDatabase(dbPath);
+    }
+  } else {
+    db = createDatabase(dbPath);
+  }
+
   const ai = createAIService();
   const pubsub = await createPubSub({ redisUrl, instanceId: config.instanceId });
 
@@ -50,7 +64,7 @@ export async function startServer(overrides = {}) {
   }
 
   console.log(
-    `[krikbuzz] Server ready (instance=${config.instanceId}, pubsub=${pubsub.getMode()}, ai=${ai.getProviderName()})`
+    `[krikbuzz] Server ready (db=${db.kind || 'sqlite'}, instance=${config.instanceId}, pubsub=${pubsub.getMode()}, ai=${ai.getProviderName()})`
   );
   console.log(`  ➜  Local:   http://localhost:${actualPort}`);
   for (const n of networkUrls) {
@@ -62,13 +76,12 @@ export async function startServer(overrides = {}) {
     wsHub.close();
     await pubsub.close();
     await new Promise((resolve) => server.close(resolve));
-    db.close();
+    await db.close();
   }
 
   return { server, host, port: actualPort, networkUrls, db, wsHub, simulator, ai, pubsub, stop };
 }
 
-// Run directly if invoked via `node server/index.js`
 const isMain = process.argv[1] && process.argv[1].endsWith('index.js');
 if (isMain) {
   let instance;
@@ -77,9 +90,7 @@ if (isMain) {
   });
 
   const shutdown = async () => {
-    if (instance) {
-      await instance.stop();
-    }
+    if (instance) await instance.stop();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
