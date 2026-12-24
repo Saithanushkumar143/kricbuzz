@@ -1,4 +1,5 @@
 import http from 'node:http';
+import os from 'node:os';
 import { config } from './config.js';
 import { createDatabase } from './db.js';
 import { createAIService } from './ai.js';
@@ -7,7 +8,22 @@ import { createWsHub } from './wsHub.js';
 import { createSimulator } from './simulator.js';
 import { createApp } from './app.js';
 
+function getNetworkAddresses(port) {
+  const urls = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      const isV4 = net.family === 'IPv4' || net.family === 4;
+      if (isV4 && !net.internal) {
+        urls.push({ name, address: net.address, url: `http://${net.address}:${port}` });
+      }
+    }
+  }
+  return urls;
+}
+
 export async function startServer(overrides = {}) {
+  const host = overrides.host ?? config.host;
   const port = overrides.port ?? config.port;
   const dbPath = overrides.dbPath ?? config.dbPath;
   const simAutostart = overrides.simAutostart ?? config.simAutostart;
@@ -24,17 +40,22 @@ export async function startServer(overrides = {}) {
 
   server.on('request', app);
 
-  await new Promise((resolve) => server.listen(port, resolve));
+  await new Promise((resolve) => server.listen(port, host, resolve));
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
+  const networkUrls = getNetworkAddresses(actualPort);
 
   if (simAutostart) {
     simulator.start();
   }
 
   console.log(
-    `[krikbuzz] Server ready on http://localhost:${actualPort} (instance=${config.instanceId}, pubsub=${pubsub.getMode()}, ai=${ai.getProviderName()})`
+    `[krikbuzz] Server ready (instance=${config.instanceId}, pubsub=${pubsub.getMode()}, ai=${ai.getProviderName()})`
   );
+  console.log(`  ➜  Local:   http://localhost:${actualPort}`);
+  for (const n of networkUrls) {
+    console.log(`  ➜  Network: ${n.url} (${n.name})`);
+  }
 
   async function stop() {
     simulator.stop();
@@ -44,7 +65,7 @@ export async function startServer(overrides = {}) {
     db.close();
   }
 
-  return { server, port: actualPort, db, wsHub, simulator, ai, pubsub, stop };
+  return { server, host, port: actualPort, networkUrls, db, wsHub, simulator, ai, pubsub, stop };
 }
 
 // Run directly if invoked via `node server/index.js`
