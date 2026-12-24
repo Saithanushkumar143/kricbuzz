@@ -12,6 +12,7 @@ import {
   PREDICTION_BUCKETS
 } from './cricket.js';
 import { SlidingWindowRateLimiter } from './rateLimit.js';
+import { createWorldMatchesService } from './worldMatches.js';
 
 function formatMatchListItem(match, db) {
   const cycleBalls = db.getCycleBalls(match.id, match.cycle);
@@ -49,6 +50,7 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
   const app = express();
   const { optionalAuth, requireAuth, requireRole } = makeAuthMiddleware(db);
   const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
+  const worldMatchesService = createWorldMatchesService();
 
   // Clean up old rate limit buckets periodically
   const pruneTimer = setInterval(() => chatRateLimiter.prune(), 60_000);
@@ -131,6 +133,12 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
   });
 
   // --- Matches & Balls (Required contract + M2) ---
+  app.get('/api/world-matches', async (req, res) => {
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    const data = await worldMatchesService.getWorldMatches({ forceRefresh });
+    res.json(data);
+  });
+
   app.get('/api/matches', (_req, res) => {
     const list = db.listMatches().map((m) => formatMatchListItem(m, db));
     res.json({ matches: list });

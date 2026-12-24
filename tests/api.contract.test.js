@@ -41,6 +41,14 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(res.data.status, 'ok');
   });
 
+  it('GET /api/world-matches returns real world matches payload', async () => {
+    const res = await jsonReq('/api/world-matches');
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.data.matches));
+    assert.ok(res.data.matches.length >= 1);
+    assert.ok(res.data.source);
+  });
+
   it('POST /api/auth/signup and login work with bearer tokens and ignore forged role', async () => {
     const signup = await jsonReq('/api/auth/signup', {
       method: 'POST',

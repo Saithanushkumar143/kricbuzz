@@ -11,6 +11,7 @@ import {
 } from '../server/cricket.js';
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
+import { parseCricinfoRss } from '../server/worldMatches.js';
 
 function makeTestMatch() {
   return {
@@ -170,5 +171,30 @@ describe('AI grounding, guardrails, moderation & summary', () => {
 
     const sum = buildGroundedInningsSummary(sc.innings[0]);
     assert.equal(sum.highlights.length, 3);
+  });
+});
+
+describe('World cricket RSS parser', () => {
+  it('parses ESPNcricinfo RSS XML items into normalized live match cards', () => {
+    const sampleXml = `<?xml version="1.0" encoding="utf-8"?>
+      <rss version="2.0"><channel>
+        <item>
+          <title>India 142/3 * v Sri Lanka</title>
+          <description>India chose to bat</description>
+          <link>https://www.espncricinfo.com/series/ind-sl</link>
+          <pubDate>Thu, 24 Dec 2026 13:30:00 GMT</pubDate>
+        </item>
+        <item>
+          <title>Melbourne Renegades 188/6 v Hobart Hurricanes 175/8</title>
+          <description>Melbourne Renegades won by 13 runs</description>
+          <link>https://www.espncricinfo.com/series/bbl</link>
+        </item>
+      </channel></rss>`;
+    const parsed = parseCricinfoRss(sampleXml);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].state, 'live');
+    assert.equal(parsed[0].source, 'espncricinfo_rss');
+    assert.equal(parsed[1].state, 'result');
+    assert.deepEqual(parsed[0].teams, ['IND', 'SL']);
   });
 });

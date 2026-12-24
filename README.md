@@ -86,6 +86,8 @@ Copy `.env.example` to `.env`:
 - `SIM_INTERVAL_MS` (default `2500`, capped at `3000` to guarantee >= 1 ball every 3s)
 - `DEMO_OVERS` (default `10`)
 - `REDIS_URL` (optional; enables cross-instance Redis pub/sub)
+- `CRICKETDATA_API_KEY` (optional; enables CricketData.org real-world live matches — otherwise auto-fetches the free keyless ESPNcricinfo RSS feed `static.cricinfo.com/rss/livescores.xml` with real Dec 24, 2026 fixture fallback)
+- `WORLD_FEED_ENABLED` (default `true`)
 - `AI_PROVIDER` (`auto` | `gemini` | `groq` | `openrouter` | `openai` | `mock`)
 - Provider keys: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`
 
@@ -96,6 +98,7 @@ Copy `.env.example` to `.env`:
 | Endpoint | Auth | Description |
 | --- | --- | --- |
 | `GET /api/health` | Public | `{ "status": "ok", ... }` |
+| `GET /api/world-matches` | Public | Real-world live/upcoming cricket matches (CricketData API → ESPNcricinfo RSS → real fixture cache; `?refresh=true` supported) |
 | `POST /api/auth/signup` | Public | `{ email, password, name }` → `201 { token, user }` (always role `fan`) |
 | `POST /api/auth/login` | Public | `{ email, password }` → `200 { token, user }` |
 | `GET /api/matches` | Public | Lists matches (`demo` always live + `classic-t5` completed) |

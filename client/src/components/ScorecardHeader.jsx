@@ -10,13 +10,18 @@ function ballChipClass(label, isWicket, extraType) {
   return 'ball-chip';
 }
 
+function getCrestClass(shortCode) {
+  const allowed = ['IND', 'AUS', 'BLR', 'CHE', 'SL'];
+  return allowed.includes(shortCode) ? `crest-${shortCode}` : 'crest-DEFAULT';
+}
+
 export default function ScorecardHeader({ scorecard, lastSeq }) {
   const [flash, setFlash] = useState(false);
 
   useEffect(() => {
     if (!lastSeq) return;
     setFlash(true);
-    const t = setTimeout(() => setFlash(false), 500);
+    const t = setTimeout(() => setFlash(false), 450);
     return () => clearTimeout(t);
   }, [lastSeq]);
 
@@ -33,6 +38,9 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
 
   const active = scorecard.activeInnings;
   const inn1 = scorecard.innings?.[0];
+  const currentInnObj = scorecard.innings?.[(scorecard.currentInnings || 1) - 1] || inn1;
+  const overSummaries = currentInnObj?.overSummaries || [];
+  const maxOverRuns = Math.max(12, ...overSummaries.map((o) => o.runs || 0));
   const isCompleted = scorecard.phase === 'completed';
 
   return (
@@ -40,13 +48,16 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
       <div className="scorecard-top">
         <div>
           <div className="team-label-row">
-            <span className={`live-chip ${isCompleted ? 'completed' : ''}`}>
-              <span className="dot" aria-hidden="true" />
-              {isCompleted ? 'FINAL' : 'LIVE'}
+            <span className={`team-crest ${getCrestClass(active.battingShort)}`} aria-hidden="true">
+              {active.battingShort}
             </span>
             <span className="batting-team-name">{active.battingTeam}</span>
+            <span className={`live-chip ${isCompleted ? 'completed' : ''}`}>
+              <span className="dot" aria-hidden="true" />
+              {isCompleted ? 'FINAL' : 'LIVE SIM'}
+            </span>
             {scorecard.currentInnings === 2 && inn1 && (
-              <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }} className="tabular">
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-dim)', fontWeight: 600 }} className="tabular">
                 vs {inn1.battingShort} {inn1.runs}/{inn1.wickets} ({inn1.overs})
               </span>
             )}
@@ -60,8 +71,8 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
               ({active.overs} / {scorecard.oversLimit} ov)
             </span>
           </div>
-          <div style={{ fontSize: '0.74rem', color: 'var(--text-dim)', marginTop: 4 }}>
-            {scorecard.venue} · Cycle #{scorecard.cycle} · Seq #{scorecard.lastSeq}
+          <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)', marginTop: 4, fontWeight: 500 }}>
+            {scorecard.venue} · Interactive Ball-by-Ball Engine · Cycle #{scorecard.cycle} · Seq #{scorecard.lastSeq}
           </div>
         </div>
 
@@ -94,7 +105,7 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
       </div>
 
       {isCompleted && scorecard.resultText && (
-        <div className="chase-banner" style={{ background: 'var(--blue-bg)', borderColor: 'rgba(56,189,248,0.35)', color: '#bae6fd' }}>
+        <div className="chase-banner" style={{ background: 'var(--blue-bg)', color: 'var(--blue-text)' }}>
           {scorecard.resultText}
         </div>
       )}
@@ -120,7 +131,7 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
           )}
           {active.nonStriker && (
             <div className="mini-player">
-              <span className="mini-player-name" style={{ color: 'var(--text-muted)' }}>
+              <span className="mini-player-name" style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
                 {active.nonStriker.name}
               </span>
               <span className="mini-player-val tabular">
@@ -134,7 +145,7 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
           {active.currentBowler && (
             <div className="mini-player">
               <span className="mini-player-name">
-                <span style={{ fontSize: '0.68rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>Bowl</span>
+                <span style={{ fontSize: '0.66rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>Bowl</span>
                 {active.currentBowler.name}
               </span>
               <span className="mini-player-val tabular">
@@ -147,9 +158,9 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
           )}
           {active.currentPartnership && (
             <div className="mini-player">
-              <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)' }}>Partnership</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', fontWeight: 600 }}>Partnership</span>
               <span className="mini-player-val tabular">
-                {active.currentPartnership.runs} ({active.currentPartnership.balls})
+                <strong>{active.currentPartnership.runs}</strong> ({active.currentPartnership.balls})
               </span>
             </div>
           )}
@@ -172,6 +183,23 @@ export default function ScorecardHeader({ scorecard, lastSeq }) {
           )}
         </div>
       </div>
+
+      {/* Live Over Momentum Spark Bars */}
+      {overSummaries.length > 0 && (
+        <div className="momentum-row" aria-label="Runs per over momentum">
+          <span className="momentum-label">Over Flow</span>
+          {overSummaries.slice(-10).map((ov) => {
+            const pct = Math.max(14, Math.round((ov.runs / maxOverRuns) * 34));
+            const barClass = ov.wickets > 0 ? 'wkt' : ov.runs >= 11 ? 'high' : ov.runs <= 5 ? 'low' : '';
+            return (
+              <div key={ov.over} className="momentum-bar-wrap" title={`Over ${ov.over}: ${ov.runs} runs, ${ov.wickets} wkts`}>
+                <div className={`momentum-bar ${barClass}`} style={{ height: pct }} />
+                <span className="momentum-ov tabular">{ov.runs}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

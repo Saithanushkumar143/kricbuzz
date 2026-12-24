@@ -1,5 +1,76 @@
 import React, { useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, BarChart3 } from 'lucide-react';
+
+function ManhattanChart({ overSummaries }) {
+  if (!overSummaries || overSummaries.length === 0) return null;
+  const maxRuns = Math.max(12, ...overSummaries.map((o) => o.runs || 0));
+  const chartHeight = 110;
+
+  return (
+    <div className="manhattan-box">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 10,
+          fontSize: '0.75rem',
+          fontWeight: 700,
+          color: 'var(--text)'
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <BarChart3 size={14} color="var(--emerald)" />
+          Runs per Over (Manhattan)
+        </span>
+        <span style={{ fontSize: '0.67rem', color: 'var(--text-dim)' }}>Red dot = wicket</span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, height: chartHeight + 28, paddingTop: 14, overflowX: 'auto' }}>
+        {overSummaries.map((ov) => {
+          const h = Math.max(6, Math.round(((ov.runs || 0) / maxRuns) * chartHeight));
+          const color = ov.runs >= 11 ? '#7c3aed' : ov.runs >= 6 ? 'var(--emerald)' : '#94a3b8';
+          return (
+            <div key={ov.over} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 26, flex: 1 }}>
+              {ov.wickets > 0 && (
+                <div style={{ display: 'flex', gap: 2, marginBottom: 3 }} title={`${ov.wickets} wicket(s)`}>
+                  {Array.from({ length: Math.min(3, ov.wickets) }, (_, idx) => (
+                    <span
+                      key={idx}
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: 'var(--red)',
+                        display: 'inline-block'
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+              <span className="tabular" style={{ fontSize: '0.67rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 2 }}>
+                {ov.runs}
+              </span>
+              <div
+                style={{
+                  width: '100%',
+                  maxWidth: 28,
+                  height: h,
+                  background: color,
+                  borderRadius: '5px 5px 2px 2px',
+                  transition: 'height 0.25s ease'
+                }}
+              />
+              <span className="tabular" style={{ fontSize: '0.67rem', fontWeight: 700, color: 'var(--text-dim)', marginTop: 4 }}>
+                {ov.over}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export default function StatsPanel({ scorecard, summaries }) {
   const [selectedInn, setSelectedInn] = useState(0);
@@ -18,7 +89,6 @@ export default function StatsPanel({ scorecard, summaries }) {
 
   return (
     <div className="panel-body">
-      {/* AI Innings Summaries (G2) */}
       {(summaries || []).length > 0 && (
         <div style={{ marginBottom: 14 }}>
           {summaries.map((sum) => (
@@ -38,7 +108,6 @@ export default function StatsPanel({ scorecard, summaries }) {
         </div>
       )}
 
-      {/* Innings switcher */}
       <div className="subtabs" style={{ borderRadius: 10, border: '1px solid var(--border)', marginBottom: 12 }}>
         {inningsList.map((inn, idx) => (
           <button
@@ -76,7 +145,7 @@ export default function StatsPanel({ scorecard, summaries }) {
                       {b.isStriker ? ' *' : ''}
                       <span className="dismissal">{b.out ? b.dismissal : 'not out'}</span>
                     </td>
-                    <td className="num tabular" style={{ color: 'var(--text)', fontWeight: 700 }}>{b.runs}</td>
+                    <td className="num tabular" style={{ color: 'var(--text)', fontWeight: 800 }}>{b.runs}</td>
                     <td className="num tabular">{b.balls}</td>
                     <td className="num tabular">{b.fours}</td>
                     <td className="num tabular">{b.sixes}</td>
@@ -91,7 +160,7 @@ export default function StatsPanel({ scorecard, summaries }) {
             style={{
               display: 'flex',
               justifyContent: 'space-between',
-              fontSize: '0.75rem',
+              fontSize: '0.76rem',
               padding: '8px 6px',
               color: 'var(--text-muted)',
               borderBottom: '1px solid var(--border)'
@@ -104,7 +173,7 @@ export default function StatsPanel({ scorecard, summaries }) {
             </span>
           </div>
 
-          <h4 style={{ margin: '14px 0 6px', fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+          <h4 style={{ margin: '14px 0 6px', fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
             Bowling
           </h4>
           <div className="stats-table-wrap">
@@ -124,7 +193,7 @@ export default function StatsPanel({ scorecard, summaries }) {
                     <td className="name-cell">{bw.name}</td>
                     <td className="num tabular">{bw.overs}</td>
                     <td className="num tabular">{bw.runs}</td>
-                    <td className="num tabular" style={{ color: 'var(--emerald-bright)', fontWeight: 700 }}>
+                    <td className="num tabular" style={{ color: 'var(--emerald-bright)', fontWeight: 800 }}>
                       {bw.wickets}
                     </td>
                     <td className="num tabular">{bw.economy}</td>
@@ -134,9 +203,11 @@ export default function StatsPanel({ scorecard, summaries }) {
             </table>
           </div>
 
+          <ManhattanChart overSummaries={activeInn.overSummaries} />
+
           {activeInn.fallOfWickets.length > 0 && (
             <div style={{ marginTop: 14 }}>
-              <h4 style={{ margin: '0 0 6px', fontSize: '0.78rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+              <h4 style={{ margin: '0 0 6px', fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                 Fall of Wickets
               </h4>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

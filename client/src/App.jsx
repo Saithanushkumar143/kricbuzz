@@ -6,8 +6,10 @@ import {
   BellOff,
   LogOut,
   MessageSquare,
+  Moon,
   Shield,
   Sparkles,
+  Sun,
   Target,
   User,
   WifiOff
@@ -15,6 +17,7 @@ import {
 import { apiRequest, cacheMatchSnapshot, getCachedMatchSnapshot, getStoredToken, getStoredUser, storeAuth } from './api.js';
 import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
+import WorldMatchesBar from './components/WorldMatchesBar.jsx';
 import ScorecardHeader from './components/ScorecardHeader.jsx';
 import LiveFeed from './components/LiveFeed.jsx';
 import PredictionsPanel from './components/PredictionsPanel.jsx';
@@ -24,7 +27,29 @@ import StatsPanel from './components/StatsPanel.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
 
+const THEME_KEY = 'krikbuzz_theme';
+
 export default function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem(THEME_KEY) || 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  const [worldData, setWorldData] = useState(null);
+  const [worldLoading, setWorldLoading] = useState(false);
+
   const [matches, setMatches] = useState([]);
   const [matchId, setMatchId] = useState('demo');
   const [scorecard, setScorecard] = useState(null);
@@ -41,10 +66,9 @@ export default function App() {
   const [user, setUser] = useState(() => getStoredUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Navigation states
   const [mobileTab, setMobileTab] = useState('live');
-  const [leftTab, setLeftTab] = useState('feed'); // desktop left: feed | stats | admin
-  const [rightTab, setRightTab] = useState('ask'); // desktop right: ask | chat
+  const [leftTab, setLeftTab] = useState('feed');
+  const [rightTab, setRightTab] = useState('ask');
 
   const [toast, setToast] = useState(null);
   const pushAlerts = usePushAlerts();
@@ -55,7 +79,24 @@ export default function App() {
     window.__kbToastTimer = window.setTimeout(() => setToast(null), duration);
   }, []);
 
-  // Validate stored auth token once on mount
+  const fetchWorldMatches = useCallback(async (force = false) => {
+    setWorldLoading(true);
+    try {
+      const data = await apiRequest(`/api/world-matches${force ? '?refresh=true' : ''}`);
+      setWorldData(data);
+    } catch {
+      // keep existing world data if offline
+    } finally {
+      setWorldLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchWorldMatches(false);
+    const t = setInterval(() => fetchWorldMatches(false), 60_000);
+    return () => clearInterval(t);
+  }, [fetchWorldMatches]);
+
   useEffect(() => {
     const token = getStoredToken();
     if (!token) return;
@@ -117,7 +158,6 @@ export default function App() {
         leaderboard: lbRes.leaderboard || []
       });
     } catch (err) {
-      // Offline PWA fallback to cached scorecard snapshot
       const cached = getCachedMatchSnapshot(targetId);
       if (cached?.payload) {
         setScorecard(cached.payload.scorecard);
@@ -138,12 +178,10 @@ export default function App() {
     loadMatch(matchId);
   }, [matchId, loadMatch]);
 
-  // Refresh predictions when user signs in/out
   useEffect(() => {
     refreshMatchExtras(matchId);
   }, [user, matchId, refreshMatchExtras]);
 
-  // Refresh match pill scores periodically
   useEffect(() => {
     const t = setInterval(() => {
       apiRequest('/api/matches')
@@ -171,27 +209,17 @@ export default function App() {
     [balls, leaderboard]
   );
 
-  // Live WebSocket with guaranteed reconnect replay-before-live
   const socket = useMatchSocket(matchId, initialSince, {
     onBall: (ball) => {
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
-        const next = [...prev, ball].sort((a, b) => a.seq - b.seq);
-        return next.slice(-200);
+        return [...prev, ball].sort((a, b) => a.seq - b.seq).slice(-200);
       });
 
       if (ball.scorecard) {
-        setScorecard((prev) => {
-          const merged = {
-            ...(prev || {}),
-            ...ball.scorecard,
-            lastSeq: ball.seq
-          };
-          return merged;
-        });
+        setScorecard((prev) => ({ ...(prev || {}), ...ball.scorecard, lastSeq: ball.seq }));
       }
 
-      // Periodically sync full batting/bowling tables on wickets or over boundaries or every live ball
       if (ball.isWicket) {
         showToast(`WICKET! ${ball.dismissedBatter || ball.batter} out · ${ball.scoreRuns}/${ball.scoreWickets}`);
         if (!ball.replayed) pushAlerts.notifyWicket(ball);
@@ -203,7 +231,7 @@ export default function App() {
       if (ball.isLegal && ball.legalBallNum % 6 === 0) {
         refreshMatchExtras(matchId);
       }
-      // Keep stats table fresh
+
       if (!ball.replayed) {
         apiRequest(`/api/matches/${matchId}`)
           .then((res) => {
@@ -233,9 +261,7 @@ export default function App() {
       });
     },
 
-    onLeaderboard: (lb) => {
-      setLeaderboard(lb || []);
-    },
+    onLeaderboard: (lb) => setLeaderboard(lb || []),
 
     onPredictionScored: (ev) => {
       refreshMatchExtras(matchId);
@@ -290,17 +316,17 @@ export default function App() {
         Skip to live scoreboard
       </a>
 
-      {/* Sticky Top Navbar */}
+      {/* Signature Cricket Emerald Broadcast Header */}
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
-                <circle cx="12" cy="12" r="9" fill="#fef2f2" fillOpacity="0.18" stroke="#fecaca" strokeWidth="1.5" />
-                <path d="M6.5 7.5 C10 10.5, 13.5 13.5, 17.5 16.5" stroke="#fef3c7" strokeWidth="1.7" strokeDasharray="2 2" strokeLinecap="round" />
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                <circle cx="12" cy="12" r="9" fill="#dc2626" />
+                <path d="M6.5 7.5 C10 10.5, 13.5 13.5, 17.5 16.5" stroke="#fef3c7" strokeWidth="1.9" strokeDasharray="2 2" strokeLinecap="round" />
               </svg>
             </span>
-            <span>Krikbuzz</span>
+            <span>krikbuzz</span>
             <span className="brand-badge">LIVE</span>
           </div>
 
@@ -309,6 +335,16 @@ export default function App() {
               <span className="conn-dot" aria-hidden="true" />
               {connLabel}
             </span>
+
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              title={theme === 'light' ? 'Floodlight Dark Mode' : 'Daylight Broadcast Mode'}
+            >
+              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+            </button>
 
             {pushAlerts.supported && (
               <button
@@ -329,7 +365,7 @@ export default function App() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span className="user-chip">
                   <User size={14} aria-hidden="true" />
-                  <span style={{ maxWidth: 96, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ maxWidth: 92, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {user.name}
                   </span>
                   {user.role === 'admin' && <span className="role-tag">Admin</span>}
@@ -349,9 +385,16 @@ export default function App() {
       </header>
 
       <main id="main-content" className="main-container">
-        {/* Match Selector Pills */}
+        {/* Real-World Live Cricket Scores Bar */}
+        <WorldMatchesBar
+          data={worldData}
+          loading={worldLoading}
+          onRefresh={() => fetchWorldMatches(true)}
+        />
+
+        {/* Interactive Match Centre Switcher (demo live sim + classic-t5) */}
         {matches.length > 0 && (
-          <nav className="match-strip" aria-label="Matches">
+          <nav className="match-strip" aria-label="Interactive match centres">
             {matches.map((m) => (
               <button
                 key={m.id}
@@ -363,12 +406,9 @@ export default function App() {
                 }}
                 aria-pressed={m.id === matchId}
               >
-                <span
-                  className={`live-chip ${m.status === 'completed' ? 'completed' : ''}`}
-                  style={{ fontSize: '0.58rem', padding: '2px 5px' }}
-                >
+                <span className={`live-chip ${m.status === 'completed' ? 'completed' : ''}`}>
                   <span className="dot" aria-hidden="true" />
-                  {m.status === 'completed' ? 'FT' : 'LIVE'}
+                  {m.status === 'completed' ? 'FT' : 'SIM LIVE'}
                 </span>
                 <span className="match-pill-meta">
                   <span className="match-pill-title">
@@ -381,7 +421,6 @@ export default function App() {
           </nav>
         )}
 
-        {/* Offline PWA Fallback Banner */}
         {offlineFallback && (
           <div className="banner warn" role="status">
             <WifiOff size={15} />
@@ -389,19 +428,17 @@ export default function App() {
           </div>
         )}
 
-        {/* Replayed balls notice */}
         {socket.replayedCount > 0 && socket.status === 'live' && (
-          <div className="banner info" role="status" style={{ padding: '6px 12px', fontSize: '0.74rem' }}>
-            Caught up! Replayed {socket.replayedCount} missed ball{socket.replayedCount === 1 ? '' : 's'} in order before resuming live feed.
+          <div className="banner info" role="status" style={{ padding: '7px 12px', fontSize: '0.75rem' }}>
+            Caught up! Replayed {socket.replayedCount} missed ball{socket.replayedCount === 1 ? '' : 's'} in exact order before resuming live feed.
           </div>
         )}
 
-        {/* Sticky Broadcast Scoreboard */}
+        {/* Upgraded Hero Broadcast Scoreboard */}
         <ScorecardHeader scorecard={scorecard} lastSeq={scorecard?.lastSeq || 0} />
 
         {/* 3-Column Desktop / Tabbed Mobile Workspace */}
         <div className="workspace-grid">
-          {/* Column 1: Live Feed / Full Stats / Admin */}
           <section
             className={mobileTab === 'live' || mobileTab === 'stats' || mobileTab === 'admin' ? '' : 'mobile-hidden'}
             aria-label="Match commentary and scorecard"
@@ -451,18 +488,13 @@ export default function App() {
               {mobileTab === 'stats' || (mobileTab !== 'live' && mobileTab !== 'admin' && leftTab === 'stats') ? (
                 <StatsPanel scorecard={scorecard} summaries={summaries} />
               ) : mobileTab === 'admin' || (mobileTab !== 'live' && leftTab === 'admin') ? (
-                <AdminPanel
-                  matchId={matchId}
-                  user={user}
-                  onAction={() => refreshScorecardDetail(matchId)}
-                />
+                <AdminPanel matchId={matchId} user={user} onAction={() => refreshScorecardDetail(matchId)} />
               ) : (
                 <LiveFeed balls={balls} loading={loading} error={loadError} />
               )}
             </div>
           </section>
 
-          {/* Column 2: Predictions & Live Leaderboard */}
           <section className={mobileTab === 'predict' ? '' : 'mobile-hidden'} aria-label="Over predictions and leaderboard">
             <PredictionsPanel
               matchId={matchId}
@@ -474,7 +506,6 @@ export default function App() {
             />
           </section>
 
-          {/* Column 3: Ask the Match AI & Fan Chat */}
           <section className={mobileTab === 'chat' || mobileTab === 'ask' ? '' : 'mobile-hidden'} aria-label="AI assistant and fan chat">
             <div className="panel">
               <div className="subtabs" role="tablist" aria-label="Community and AI">
@@ -522,7 +553,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation */}
       <nav className="bottom-nav" aria-label="Mobile navigation">
         <button
           type="button"
@@ -535,11 +565,7 @@ export default function App() {
           <Activity size={18} aria-hidden="true" />
           <span>Live</span>
         </button>
-        <button
-          type="button"
-          className={`bottom-tab ${mobileTab === 'predict' ? 'active' : ''}`}
-          onClick={() => setMobileTab('predict')}
-        >
+        <button type="button" className={`bottom-tab ${mobileTab === 'predict' ? 'active' : ''}`} onClick={() => setMobileTab('predict')}>
           <Target size={18} aria-hidden="true" />
           <span>Predict</span>
         </button>
@@ -578,10 +604,8 @@ export default function App() {
         </button>
       </nav>
 
-      {/* Auth Modal */}
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} onAuthSuccess={handleAuthSuccess} />
 
-      {/* Live Toast */}
       {toast && (
         <div className="toast" role="status" aria-live="polite">
           {toast}

@@ -31,6 +31,8 @@ export const config = {
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
   openaiBaseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
+  cricketDataApiKey: process.env.CRICKETDATA_API_KEY || '',
+  worldFeedEnabled: process.env.WORLD_FEED_ENABLED !== 'false',
   chatRateLimitMax: Number(process.env.CHAT_RATE_LIMIT_MAX || 5),
   chatRateLimitWindowMs: Number(process.env.CHAT_RATE_LIMIT_WINDOW_MS || 10_000)
 };
