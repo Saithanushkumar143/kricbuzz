@@ -18,6 +18,7 @@ import { apiRequest, cacheMatchSnapshot, getCachedMatchSnapshot, getStoredToken,
 import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
 import WorldMatchesBar from './components/WorldMatchesBar.jsx';
+import RealMatchView from './components/RealMatchView.jsx';
 import ScorecardHeader from './components/ScorecardHeader.jsx';
 import LiveFeed from './components/LiveFeed.jsx';
 import PredictionsPanel from './components/PredictionsPanel.jsx';
@@ -47,9 +48,18 @@ export default function App() {
     }
   }, [theme]);
 
+  // Mode: 'real' (default: real live world match) | 'sim' (interactive demo match w/ predictions & chat)
+  const [viewMode, setViewMode] = useState('real');
   const [worldData, setWorldData] = useState(null);
-  const [worldLoading, setWorldLoading] = useState(false);
+  const [worldLoading, setWorldLoading] = useState(true);
+  const [selectedRealId, setSelectedRealId] = useState('');
+  const [realDetail, setRealDetail] = useState(null);
+  const [realDetailLoading, setRealDetailLoading] = useState(false);
+  const [realDetailError, setRealDetailError] = useState('');
+  const [lastPollMs, setLastPollMs] = useState(Date.now());
+  const [lastPollSec, setLastPollSec] = useState(0);
 
+  // Interactive demo simulation state
   const [matches, setMatches] = useState([]);
   const [matchId, setMatchId] = useState('demo');
   const [scorecard, setScorecard] = useState(null);
@@ -79,23 +89,62 @@ export default function App() {
     window.__kbToastTimer = window.setTimeout(() => setToast(null), duration);
   }, []);
 
+  // Live "updated Xs ago" counter
+  useEffect(() => {
+    const t = setInterval(() => {
+      setLastPollSec(Math.max(0, Math.floor((Date.now() - lastPollMs) / 1000)));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [lastPollMs]);
+
   const fetchWorldMatches = useCallback(async (force = false) => {
     setWorldLoading(true);
     try {
       const data = await apiRequest(`/api/world-matches${force ? '?refresh=true' : ''}`);
       setWorldData(data);
+      if (Array.isArray(data.matches) && data.matches.length > 0) {
+        setSelectedRealId((curr) => curr || data.matches[0].id);
+      } else if (!data.liveConnected) {
+        // Fallback seamlessly to sim mode ONLY if the live feed cannot be reached at all
+        setViewMode((curr) => (curr === 'real' && !selectedRealId ? 'sim' : curr));
+      }
     } catch {
-      // keep existing world data if offline
+      // keep existing state
     } finally {
       setWorldLoading(false);
     }
+  }, [selectedRealId]);
+
+  const fetchRealMatchDetail = useCallback(async (id, force = false) => {
+    if (!id) return;
+    setRealDetailLoading(true);
+    setRealDetailError('');
+    try {
+      const res = await apiRequest(`/api/world-matches/${encodeURIComponent(id)}${force ? '?refresh=true' : ''}`);
+      setRealDetail(res.match);
+      setLastPollMs(Date.now());
+      setLastPollSec(0);
+    } catch (err) {
+      setRealDetailError(err.message || 'Could not fetch live match details');
+    } finally {
+      setRealDetailLoading(false);
+    }
   }, []);
 
+  // Poll live list every 30s
   useEffect(() => {
     fetchWorldMatches(false);
-    const t = setInterval(() => fetchWorldMatches(false), 60_000);
+    const t = setInterval(() => fetchWorldMatches(false), 30_000);
     return () => clearInterval(t);
   }, [fetchWorldMatches]);
+
+  // Poll selected REAL live match every 8s
+  useEffect(() => {
+    if (viewMode !== 'real' || !selectedRealId) return undefined;
+    fetchRealMatchDetail(selectedRealId, false);
+    const t = setInterval(() => fetchRealMatchDetail(selectedRealId, false), 8_000);
+    return () => clearInterval(t);
+  }, [viewMode, selectedRealId, fetchRealMatchDetail]);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -197,16 +246,10 @@ export default function App() {
         .then((res) => {
           setScorecard(res.scorecard);
           setSummaries(res.summaries || []);
-          cacheMatchSnapshot(targetId, {
-            scorecard: res.scorecard,
-            balls: balls.slice(-60),
-            summaries: res.summaries || [],
-            leaderboard
-          });
         })
         .catch(() => {});
     },
-    [balls, leaderboard]
+    []
   );
 
   const socket = useMatchSocket(matchId, initialSince, {
@@ -220,31 +263,21 @@ export default function App() {
         setScorecard((prev) => ({ ...(prev || {}), ...ball.scorecard, lastSeq: ball.seq }));
       }
 
-      if (ball.isWicket) {
-        showToast(`WICKET! ${ball.dismissedBatter || ball.batter} out · ${ball.scoreRuns}/${ball.scoreWickets}`);
-        if (!ball.replayed) pushAlerts.notifyWicket(ball);
-        refreshScorecardDetail(matchId);
-      } else if (!ball.replayed && (ball.runsBatter === 6 || ball.runsBatter === 4)) {
-        showToast(ball.runsBatter === 6 ? `SIX! ${ball.batter}` : `FOUR! ${ball.batter}`, 2200);
+      if (viewMode === 'sim') {
+        if (ball.isWicket) {
+          showToast(`WICKET! ${ball.dismissedBatter || ball.batter} out · ${ball.scoreRuns}/${ball.scoreWickets}`);
+          if (!ball.replayed) pushAlerts.notifyWicket(ball);
+          refreshScorecardDetail(matchId);
+        } else if (!ball.replayed && (ball.runsBatter === 6 || ball.runsBatter === 4)) {
+          showToast(ball.runsBatter === 6 ? `SIX! ${ball.batter}` : `FOUR! ${ball.batter}`, 2200);
+        }
       }
 
       if (ball.isLegal && ball.legalBallNum % 6 === 0) {
         refreshMatchExtras(matchId);
       }
-
       if (!ball.replayed) {
-        apiRequest(`/api/matches/${matchId}`)
-          .then((res) => {
-            setScorecard(res.scorecard);
-            setSummaries(res.summaries || []);
-            cacheMatchSnapshot(matchId, {
-              scorecard: res.scorecard,
-              balls: [],
-              summaries: res.summaries || [],
-              leaderboard
-            });
-          })
-          .catch(() => {});
+        refreshScorecardDetail(matchId);
       }
     },
 
@@ -265,7 +298,7 @@ export default function App() {
 
     onPredictionScored: (ev) => {
       refreshMatchExtras(matchId);
-      showToast(`Over ${ev.over} scored (${ev.actualRuns} runs)! Leaderboard updated.`);
+      if (viewMode === 'sim') showToast(`Over ${ev.over} scored (${ev.actualRuns} runs)!`);
     },
 
     onInningsSummary: (data) => {
@@ -274,14 +307,12 @@ export default function App() {
         const filtered = prev.filter((s) => !(s.cycle === data.cycle && s.innings === data.innings));
         return [...filtered, data].sort((a, b) => a.innings - b.innings);
       });
-      showToast(`AI Innings ${data.innings} summary ready!`, 4000);
     },
 
     onCycleReset: (ev) => {
       setScorecard(ev.scorecard);
       setSummaries([]);
       refreshMatchExtras(matchId);
-      showToast(`New match cycle #${ev.cycle} started!`, 3500);
     }
   });
 
@@ -298,10 +329,14 @@ export default function App() {
   }
 
   const connLabel =
-    socket.status === 'live'
+    viewMode === 'real'
+      ? worldData?.liveConnected
+        ? `Real Live · ${lastPollSec}s`
+        : 'Connecting...'
+      : socket.status === 'live'
       ? socket.lastLatencyMs !== null
-        ? `Live · ${socket.lastLatencyMs}ms`
-        : 'Live'
+        ? `WS Live · ${socket.lastLatencyMs}ms`
+        : 'WS Live'
       : socket.status === 'replaying'
       ? 'Syncing...'
       : socket.status === 'reconnecting'
@@ -331,7 +366,7 @@ export default function App() {
           </div>
 
           <div className="topbar-actions">
-            <span className={`conn-pill ${socket.status}`} role="status" aria-live="polite">
+            <span className={`conn-pill ${viewMode === 'real' && worldData?.liveConnected ? 'live' : socket.status}`} role="status" aria-live="polite">
               <span className="conn-dot" aria-hidden="true" />
               {connLabel}
             </span>
@@ -385,224 +420,208 @@ export default function App() {
       </header>
 
       <main id="main-content" className="main-container">
-        {/* Real-World Live Cricket Scores Bar */}
+        {/* Real-World Live Cricket Ticker (All 23+ live matches from ESPNcricinfo!) */}
         <WorldMatchesBar
           data={worldData}
           loading={worldLoading}
-          onRefresh={() => fetchWorldMatches(true)}
+          selectedRealId={selectedRealId}
+          mode={viewMode}
+          onSelectRealMatch={(id) => {
+            setSelectedRealId(id);
+            setViewMode('real');
+          }}
+          onSelectDemoSim={() => setViewMode('sim')}
+          onRefresh={() => {
+            fetchWorldMatches(true);
+            if (viewMode === 'real' && selectedRealId) fetchRealMatchDetail(selectedRealId, true);
+          }}
         />
-
-        {/* Interactive Match Centre Switcher (demo live sim + classic-t5) */}
-        {matches.length > 0 && (
-          <nav className="match-strip" aria-label="Interactive match centres">
-            {matches.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`match-pill ${m.id === matchId ? 'selected' : ''}`}
-                onClick={() => {
-                  setMatchId(m.id);
-                  setMobileTab('live');
-                }}
-                aria-pressed={m.id === matchId}
-              >
-                <span className={`live-chip ${m.status === 'completed' ? 'completed' : ''}`}>
-                  <span className="dot" aria-hidden="true" />
-                  {m.status === 'completed' ? 'FT' : 'SIM LIVE'}
-                </span>
-                <span className="match-pill-meta">
-                  <span className="match-pill-title">
-                    {m.teamAShort} vs {m.teamBShort} · {m.format}
-                  </span>
-                  <span className="match-pill-score tabular">{m.score}</span>
-                </span>
-              </button>
-            ))}
-          </nav>
-        )}
 
         {offlineFallback && (
           <div className="banner warn" role="status">
             <WifiOff size={15} />
-            <span>Offline mode: displaying cached scorecard snapshot. Will auto-sync when back online.</span>
+            <span>Offline mode: displaying cached scorecard snapshot.</span>
           </div>
         )}
 
-        {socket.replayedCount > 0 && socket.status === 'live' && (
-          <div className="banner info" role="status" style={{ padding: '7px 12px', fontSize: '0.75rem' }}>
-            Caught up! Replayed {socket.replayedCount} missed ball{socket.replayedCount === 1 ? '' : 's'} in exact order before resuming live feed.
-          </div>
-        )}
-
-        {/* Upgraded Hero Broadcast Scoreboard */}
-        <ScorecardHeader scorecard={scorecard} lastSeq={scorecard?.lastSeq || 0} />
-
-        {/* 3-Column Desktop / Tabbed Mobile Workspace */}
-        <div className="workspace-grid">
-          <section
-            className={mobileTab === 'live' || mobileTab === 'stats' || mobileTab === 'admin' ? '' : 'mobile-hidden'}
-            aria-label="Match commentary and scorecard"
-          >
-            <div className="panel">
-              <div className="subtabs" role="tablist" aria-label="Feed views">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={leftTab === 'feed' || mobileTab === 'live'}
-                  className={`subtab ${(mobileTab === 'live' || leftTab === 'feed') && mobileTab !== 'stats' && mobileTab !== 'admin' ? 'active' : ''}`}
-                  onClick={() => {
-                    setLeftTab('feed');
-                    setMobileTab('live');
-                  }}
-                >
-                  <Activity size={14} /> Ball-by-Ball
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={leftTab === 'stats' || mobileTab === 'stats'}
-                  className={`subtab ${leftTab === 'stats' || mobileTab === 'stats' ? 'active' : ''}`}
-                  onClick={() => {
-                    setLeftTab('stats');
-                    setMobileTab('stats');
-                  }}
-                >
-                  <BarChart3 size={14} /> Scorecard
-                </button>
-                {user?.role === 'admin' && (
+        {/* VIEW 1 (DEFAULT): REAL WORLD LIVE MATCH */}
+        {viewMode === 'real' ? (
+          <RealMatchView
+            detail={realDetail}
+            loading={realDetailLoading}
+            error={realDetailError}
+            lastPollSec={lastPollSec}
+            onRefresh={() => fetchRealMatchDetail(selectedRealId, true)}
+          />
+        ) : (
+          /* VIEW 2: INTERACTIVE PREDICTIONS / CHAT / ADMIN DEMO SIMULATOR */
+          <>
+            {matches.length > 0 && (
+              <nav className="match-strip" aria-label="Interactive simulation matches">
+                {matches.map((m) => (
                   <button
+                    key={m.id}
                     type="button"
-                    role="tab"
-                    aria-selected={leftTab === 'admin' || mobileTab === 'admin'}
-                    className={`subtab ${leftTab === 'admin' || mobileTab === 'admin' ? 'active' : ''}`}
+                    className={`match-pill ${m.id === matchId ? 'selected' : ''}`}
                     onClick={() => {
-                      setLeftTab('admin');
-                      setMobileTab('admin');
+                      setMatchId(m.id);
+                      setMobileTab('live');
                     }}
+                    aria-pressed={m.id === matchId}
                   >
-                    <Shield size={14} /> Admin
+                    <span className={`live-chip ${m.status === 'completed' ? 'completed' : ''}`}>
+                      <span className="dot" aria-hidden="true" />
+                      {m.status === 'completed' ? 'FT' : 'SIM LIVE'}
+                    </span>
+                    <span className="match-pill-meta">
+                      <span className="match-pill-title">
+                        {m.teamAShort} vs {m.teamBShort} · {m.format}
+                      </span>
+                      <span className="match-pill-score tabular">{m.score}</span>
+                    </span>
                   </button>
-                )}
-              </div>
+                ))}
+              </nav>
+            )}
 
-              {mobileTab === 'stats' || (mobileTab !== 'live' && mobileTab !== 'admin' && leftTab === 'stats') ? (
-                <StatsPanel scorecard={scorecard} summaries={summaries} />
-              ) : mobileTab === 'admin' || (mobileTab !== 'live' && leftTab === 'admin') ? (
-                <AdminPanel matchId={matchId} user={user} onAction={() => refreshScorecardDetail(matchId)} />
-              ) : (
-                <LiveFeed balls={balls} loading={loading} error={loadError} />
-              )}
-            </div>
-          </section>
+            <ScorecardHeader scorecard={scorecard} lastSeq={scorecard?.lastSeq || 0} />
 
-          <section className={mobileTab === 'predict' ? '' : 'mobile-hidden'} aria-label="Over predictions and leaderboard">
-            <PredictionsPanel
-              matchId={matchId}
-              user={user}
-              predictionData={predictionData}
-              leaderboard={leaderboard}
-              onPredictionSubmitted={() => refreshMatchExtras(matchId)}
-              onRequireAuth={() => setAuthModalOpen(true)}
-            />
-          </section>
+            <div className="workspace-grid">
+              <section
+                className={mobileTab === 'live' || mobileTab === 'stats' || mobileTab === 'admin' ? '' : 'mobile-hidden'}
+                aria-label="Match commentary and scorecard"
+              >
+                <div className="panel">
+                  <div className="subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      className={`subtab ${(mobileTab === 'live' || leftTab === 'feed') && mobileTab !== 'stats' && mobileTab !== 'admin' ? 'active' : ''}`}
+                      onClick={() => {
+                        setLeftTab('feed');
+                        setMobileTab('live');
+                      }}
+                    >
+                      <Activity size={14} /> Ball-by-Ball
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className={`subtab ${leftTab === 'stats' || mobileTab === 'stats' ? 'active' : ''}`}
+                      onClick={() => {
+                        setLeftTab('stats');
+                        setMobileTab('stats');
+                      }}
+                    >
+                      <BarChart3 size={14} /> Scorecard
+                    </button>
+                    {user?.role === 'admin' && (
+                      <button
+                        type="button"
+                        role="tab"
+                        className={`subtab ${leftTab === 'admin' || mobileTab === 'admin' ? 'active' : ''}`}
+                        onClick={() => {
+                          setLeftTab('admin');
+                          setMobileTab('admin');
+                        }}
+                      >
+                        <Shield size={14} /> Admin
+                      </button>
+                    )}
+                  </div>
 
-          <section className={mobileTab === 'chat' || mobileTab === 'ask' ? '' : 'mobile-hidden'} aria-label="AI assistant and fan chat">
-            <div className="panel">
-              <div className="subtabs" role="tablist" aria-label="Community and AI">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === 'ask' || mobileTab === 'ask'}
-                  className={`subtab ${(rightTab === 'ask' && mobileTab !== 'chat') || mobileTab === 'ask' ? 'active' : ''}`}
-                  onClick={() => {
-                    setRightTab('ask');
-                    setMobileTab('ask');
-                  }}
-                >
-                  <Sparkles size={14} /> Ask the Match
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTab === 'chat' || mobileTab === 'chat'}
-                  className={`subtab ${(rightTab === 'chat' && mobileTab !== 'ask') || mobileTab === 'chat' ? 'active' : ''}`}
-                  onClick={() => {
-                    setRightTab('chat');
-                    setMobileTab('chat');
-                  }}
-                >
-                  <MessageSquare size={14} /> Fan Chat ({chatMessages.length})
-                </button>
-              </div>
+                  {mobileTab === 'stats' || (mobileTab !== 'live' && mobileTab !== 'admin' && leftTab === 'stats') ? (
+                    <StatsPanel scorecard={scorecard} summaries={summaries} />
+                  ) : mobileTab === 'admin' || (mobileTab !== 'live' && leftTab === 'admin') ? (
+                    <AdminPanel matchId={matchId} user={user} onAction={() => refreshScorecardDetail(matchId)} />
+                  ) : (
+                    <LiveFeed balls={balls} loading={loading} error={loadError} />
+                  )}
+                </div>
+              </section>
 
-              {mobileTab === 'chat' || (mobileTab !== 'ask' && rightTab === 'chat') ? (
-                <ChatPanel
+              <section className={mobileTab === 'predict' ? '' : 'mobile-hidden'} aria-label="Over predictions and leaderboard">
+                <PredictionsPanel
                   matchId={matchId}
                   user={user}
-                  messages={chatMessages}
-                  onMessageSent={(msg) =>
-                    setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
-                  }
+                  predictionData={predictionData}
+                  leaderboard={leaderboard}
+                  onPredictionSubmitted={() => refreshMatchExtras(matchId)}
                   onRequireAuth={() => setAuthModalOpen(true)}
                 />
-              ) : (
-                <AskMatchPanel matchId={matchId} />
-              )}
+              </section>
+
+              <section className={mobileTab === 'chat' || mobileTab === 'ask' ? '' : 'mobile-hidden'} aria-label="AI assistant and fan chat">
+                <div className="panel">
+                  <div className="subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      className={`subtab ${(rightTab === 'ask' && mobileTab !== 'chat') || mobileTab === 'ask' ? 'active' : ''}`}
+                      onClick={() => {
+                        setRightTab('ask');
+                        setMobileTab('ask');
+                      }}
+                    >
+                      <Sparkles size={14} /> Ask the Match
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className={`subtab ${(rightTab === 'chat' && mobileTab !== 'ask') || mobileTab === 'chat' ? 'active' : ''}`}
+                      onClick={() => {
+                        setRightTab('chat');
+                        setMobileTab('chat');
+                      }}
+                    >
+                      <MessageSquare size={14} /> Fan Chat ({chatMessages.length})
+                    </button>
+                  </div>
+
+                  {mobileTab === 'chat' || (mobileTab !== 'ask' && rightTab === 'chat') ? (
+                    <ChatPanel
+                      matchId={matchId}
+                      user={user}
+                      messages={chatMessages}
+                      onMessageSent={(msg) =>
+                        setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+                      }
+                      onRequireAuth={() => setAuthModalOpen(true)}
+                    />
+                  ) : (
+                    <AskMatchPanel matchId={matchId} />
+                  )}
+                </div>
+              </section>
             </div>
-          </section>
-        </div>
+          </>
+        )}
       </main>
 
-      <nav className="bottom-nav" aria-label="Mobile navigation">
-        <button
-          type="button"
-          className={`bottom-tab ${mobileTab === 'live' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileTab('live');
-            setLeftTab('feed');
-          }}
-        >
-          <Activity size={18} aria-hidden="true" />
-          <span>Live</span>
-        </button>
-        <button type="button" className={`bottom-tab ${mobileTab === 'predict' ? 'active' : ''}`} onClick={() => setMobileTab('predict')}>
-          <Target size={18} aria-hidden="true" />
-          <span>Predict</span>
-        </button>
-        <button
-          type="button"
-          className={`bottom-tab ${mobileTab === 'chat' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileTab('chat');
-            setRightTab('chat');
-          }}
-        >
-          <MessageSquare size={18} aria-hidden="true" />
-          <span>Chat</span>
-        </button>
-        <button
-          type="button"
-          className={`bottom-tab ${mobileTab === 'ask' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileTab('ask');
-            setRightTab('ask');
-          }}
-        >
-          <Sparkles size={18} aria-hidden="true" />
-          <span>Ask AI</span>
-        </button>
-        <button
-          type="button"
-          className={`bottom-tab ${mobileTab === 'stats' ? 'active' : ''}`}
-          onClick={() => {
-            setMobileTab('stats');
-            setLeftTab('stats');
-          }}
-        >
-          <BarChart3 size={18} aria-hidden="true" />
-          <span>Stats</span>
-        </button>
-      </nav>
+      {viewMode === 'sim' && (
+        <nav className="bottom-nav" aria-label="Mobile navigation">
+          <button type="button" className={`bottom-tab ${mobileTab === 'live' ? 'active' : ''}`} onClick={() => { setMobileTab('live'); setLeftTab('feed'); }}>
+            <Activity size={18} />
+            <span>Live</span>
+          </button>
+          <button type="button" className={`bottom-tab ${mobileTab === 'predict' ? 'active' : ''}`} onClick={() => setMobileTab('predict')}>
+            <Target size={18} />
+            <span>Predict</span>
+          </button>
+          <button type="button" className={`bottom-tab ${mobileTab === 'chat' ? 'active' : ''}`} onClick={() => { setMobileTab('chat'); setRightTab('chat'); }}>
+            <MessageSquare size={18} />
+            <span>Chat</span>
+          </button>
+          <button type="button" className={`bottom-tab ${mobileTab === 'ask' ? 'active' : ''}`} onClick={() => { setMobileTab('ask'); setRightTab('ask'); }}>
+            <Sparkles size={18} />
+            <span>Ask AI</span>
+          </button>
+          <button type="button" className={`bottom-tab ${mobileTab === 'stats' ? 'active' : ''}`} onClick={() => { setMobileTab('stats'); setLeftTab('stats'); }}>
+            <BarChart3 size={18} />
+            <span>Stats</span>
+          </button>
+        </nav>
+      )}
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} onAuthSuccess={handleAuthSuccess} />
 

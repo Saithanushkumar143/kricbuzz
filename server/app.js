@@ -12,7 +12,7 @@ import {
   PREDICTION_BUCKETS
 } from './cricket.js';
 import { SlidingWindowRateLimiter } from './rateLimit.js';
-import { createWorldMatchesService } from './worldMatches.js';
+import { answerRealMatchQuestion, createWorldMatchesService } from './worldMatches.js';
 
 function formatMatchListItem(match, db) {
   const cycleBalls = db.getCycleBalls(match.id, match.cycle);
@@ -132,11 +132,37 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
     res.json({ user: req.user });
   });
 
-  // --- Matches & Balls (Required contract + M2) ---
+  // --- Real-World Live Matches (ESPNcricinfo RSS + Match JSON) ---
   app.get('/api/world-matches', async (req, res) => {
     const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
     const data = await worldMatchesService.getWorldMatches({ forceRefresh });
     res.json(data);
+  });
+
+  app.get('/api/world-matches/:id', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+      const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh });
+      return res.json({ match: detail });
+    } catch (err) {
+      return res.status(502).json({ error: `Unable to fetch live match ${req.params.id}: ${err.message}` });
+    }
+  });
+
+  app.post('/api/world-matches/:id/ask', async (req, res) => {
+    const question = String(req.body?.question || '').trim();
+    if (!question) return res.status(400).json({ error: 'question is required' });
+    try {
+      const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh: false });
+      const result = answerRealMatchQuestion(question, detail);
+      return res.json({
+        ...result,
+        source: 'espncricinfo_live_json',
+        updatedAt: detail.updatedAt
+      });
+    } catch (err) {
+      return res.status(502).json({ error: `Unable to query live match data: ${err.message}` });
+    }
   });
 
   app.get('/api/matches', (_req, res) => {
