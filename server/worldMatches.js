@@ -2,6 +2,10 @@ import { config } from './config.js';
 
 const CRICINFO_RSS_URL = 'https://static.cricinfo.com/rss/livescores.xml';
 const ESPN_SCOREPANEL_URL = 'https://site.api.espn.com/apis/site/v2/sports/cricket/scorepanel';
+const ESPN_SUMMARY_URL = (seriesId, matchId) =>
+  `https://site.api.espn.com/apis/site/v2/sports/cricket/${encodeURIComponent(seriesId)}/summary?event=${encodeURIComponent(matchId)}`;
+const ESPN_PLAYBYPLAY_URL = (seriesId, matchId, page = 1) =>
+  `https://site.api.espn.com/apis/site/v2/sports/cricket/${encodeURIComponent(seriesId)}/playbyplay?event=${encodeURIComponent(matchId)}&page=${page}`;
 const ESPN_LEAGUE_LOGO = (id) => (id ? `https://a.espncdn.com/i/leaguelogos/cricket/500/${encodeURIComponent(id)}.png` : '');
 const MATCH_JSON_URL = (id) => `https://www.espncricinfo.com/ci/engine/match/${encodeURIComponent(id)}.json`;
 const HSCICDN_LOGO = (logoPath) =>
@@ -19,14 +23,20 @@ const USER_AGENT =
 // Dynamic runtime caches harvested straight from live ESPN/ESPNcricinfo feeds
 const teamLogoCache = new Map();
 const seriesNameCache = new Map();
+const seriesIdCache = new Map();
 const seriesLogoCache = new Map(); // seriesId -> { url, checkedAt }
 
-function rememberSeriesName(matchId, seriesName) {
+function rememberSeriesName(matchId, seriesName, seriesId = '') {
   if (matchId && seriesName) seriesNameCache.set(String(matchId), String(seriesName).trim());
+  if (matchId && seriesId) seriesIdCache.set(String(matchId), String(seriesId).trim());
 }
 
 function lookupSeriesName(matchId) {
   return matchId ? seriesNameCache.get(String(matchId)) || '' : '';
+}
+
+function lookupSeriesId(matchId) {
+  return matchId ? seriesIdCache.get(String(matchId)) || '' : '';
 }
 
 async function resolveSeriesLogos(seriesIds = []) {
@@ -270,7 +280,7 @@ export function parseEspnScorepanel(json) {
           : statusDetail || statusTag || (state === 'live' ? 'Live in progress' : state === 'result' ? 'Match ended' : 'Upcoming');
 
       const series = leagueName || inferSeriesFromTitle(`${t1.name} v ${t2.name}`);
-      rememberSeriesName(matchId, series);
+      rememberSeriesName(matchId, series, leagueId);
 
       const eventType = String(comp.class?.eventType || '').toUpperCase();
       const format =
@@ -913,6 +923,380 @@ export function parseCricinfoMatchJson(matchId, raw) {
   };
 }
 
+function statMapFromCategories(statistics) {
+  const map = {};
+  for (const cat of Array.isArray(statistics?.categories) ? statistics.categories : []) {
+    for (const st of Array.isArray(cat?.stats) ? cat.stats : []) {
+      if (st?.name) map[st.name] = st.displayValue ?? st.value ?? '';
+    }
+  }
+  return map;
+}
+
+function normalizePbpBallChip(item) {
+  const ov = item?.over || {};
+  const isWicket = Number(ov.wickets || 0) > 0 || /\bOUT\b/i.test(item?.playType?.description || '');
+  const isWide = Number(ov.wide || 0) > 0;
+  const isNoBall = Number(ov.noBall || 0) > 0;
+  const isLegBye = Number(ov.legByes || 0) > 0;
+  const isBye = Number(ov.byes || 0) > 0;
+  const runs = Number(ov.runs ?? item?.scoreValue ?? 0);
+  const label = isWicket
+    ? 'W'
+    : isWide
+    ? (runs > 1 ? `${runs}wd` : 'WD')
+    : isNoBall
+    ? (runs > 1 ? `${runs}nb` : 'NB')
+    : isLegBye
+    ? `${runs || 1}lb`
+    : isBye
+    ? `${runs || 1}b`
+    : runs === 0
+    ? '•'
+    : String(runs);
+
+  return {
+    over: Number(ov.number || 0),
+    ballNum: Number(ov.ball || 0),
+    label,
+    isWicket,
+    isSix: !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && runs === 6,
+    isFour: !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && runs === 4,
+    isWide,
+    isNoBall,
+    isLegBye,
+    isBye,
+    countsAsLegal: !(isWide || isNoBall),
+    isExtra: Boolean((isWide || isNoBall || isLegBye || isBye) && !isWicket)
+  };
+}
+
+export function parseEspnSummaryDetail(matchId, summary, pbpItems = []) {
+  const comp = summary?.header?.competitions?.[0] || {};
+  const competitors = Array.isArray(comp.competitors) ? comp.competitors : [];
+  const ordered = [...competitors].sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+
+  const mapTeamObj = (c, idx) => {
+    const t = c?.team || {};
+    const name = String(t.displayName || t.name || `Team ${idx + 1}`).trim();
+    const short = String(t.abbreviation || t.shortDisplayName || name.slice(0, 3)).toUpperCase();
+    const logoUrl = String(t.logo || '').trim() || lookupTeamLogo(name, short);
+    rememberTeamLogo(name, short, logoUrl);
+    return { id: String(t.id || idx), name, short, logoUrl };
+  };
+
+  const team1 = mapTeamObj(ordered[0], 0);
+  const team2 = mapTeamObj(ordered[1], 1);
+  const teamById = new Map([
+    [team1.id, team1],
+    [team2.id, team2]
+  ]);
+
+  const rawInnings = [];
+  for (const c of ordered) {
+    const t = mapTeamObj(c, 0);
+    for (const ls of Array.isArray(c?.linescores) ? c.linescores : []) {
+      const st = statMapFromCategories(ls.statistics);
+      const runs = Number(ls.runs ?? st.runs ?? 0);
+      const wickets = Number(ls.wickets ?? st.wickets ?? 0);
+      const hasScore = Boolean(ls.score || Number(st.balls || 0) > 0 || runs > 0 || wickets > 0 || ls.isBatting);
+      if (!hasScore) continue;
+      rawInnings.push({
+        period: Number(ls.period || 1),
+        teamId: t.id,
+        battingTeam: t.name,
+        battingShort: t.short,
+        battingLogo: t.logoUrl,
+        runs,
+        wickets,
+        overs: String(st.overs || ls.overs || '0.0'),
+        overLimit: st.overLimit ? String(st.overLimit).replace(/\.0$/, '') : null,
+        runRate: Number(st.runRate || 0),
+        extras: st.extras !== undefined && st.extras !== '' ? Number(st.extras) : null,
+        target: Number(ls.target || st.target || 0) > 0 ? Number(ls.target || st.target) : null,
+        ballLimit: Number(st.ballLimit || 0),
+        ballsUsed: Number(st.balls || 0),
+        isCurrent: Boolean(ls.isBatting || ls.isCurrent === 1)
+      });
+    }
+  }
+  rawInnings.sort((a, b) => a.period - b.period);
+
+  const rosters = Array.isArray(summary?.rosters) ? summary.rosters : [];
+  const rosterByTeamId = new Map(rosters.map((r) => [String(r.team?.id || ''), r]));
+
+  const buildInningsRosterStats = (inn) => {
+    const batTeamId = inn.teamId;
+    const bowlTeamId = batTeamId === team1.id ? team2.id : team1.id;
+    const batRoster = rosterByTeamId.get(batTeamId)?.roster || [];
+    const bowlRoster = rosterByTeamId.get(bowlTeamId)?.roster || [];
+
+    const batters = [];
+    for (const p of batRoster) {
+      const pLine = (Array.isArray(p.linescores) ? p.linescores : []).find((l) => Number(l.period) === inn.period);
+      const st = statMapFromCategories(pLine?.linescores?.[0]?.statistics);
+      if (st.batted !== '1' && p.activeName !== 'striker' && p.activeName !== 'non-striker') continue;
+      const rawDismissal = String(st.dismissalCard || '').trim();
+      const isNotOut =
+        st.notouts === '1' ||
+        p.activeName === 'striker' ||
+        p.activeName === 'non-striker' ||
+        /^not\s*out$/i.test(rawDismissal);
+      const dismissal = isNotOut ? '' : rawDismissal || (st.outs === '1' ? 'out' : '');
+      batters.push({
+        id: String(p.athlete?.id || p.athlete?.displayName || batters.length),
+        name: p.athlete?.battingName || p.athlete?.displayName || 'Batter',
+        runs: Number(st.runs || 0),
+        balls: Number(st.ballsFaced || 0),
+        fours: Number(st.fours || 0),
+        sixes: Number(st.sixes || 0),
+        strikeRate: Number(st.strikeRate || 0),
+        isStriker: p.activeName === 'striker',
+        status: p.activeName || 'batting',
+        dismissal,
+        _pos: Number(st.battingPosition || 99)
+      });
+    }
+    batters.sort((a, b) => a._pos - b._pos);
+
+    const bowlers = [];
+    for (const p of bowlRoster) {
+      const pLine = (Array.isArray(p.linescores) ? p.linescores : []).find((l) => Number(l.period) === inn.period);
+      const st = statMapFromCategories(pLine?.linescores?.[0]?.statistics);
+      if (st.bowled !== '1' && p.activeName !== 'current bowler') continue;
+      bowlers.push({
+        id: String(p.athlete?.id || p.athlete?.displayName || bowlers.length),
+        name: p.athlete?.battingName || p.athlete?.displayName || 'Bowler',
+        overs: String(st.overs || '0.0'),
+        maidens: Number(st.maidens || 0),
+        runs: Number(st.conceded || 0),
+        wickets: Number(st.wickets || 0),
+        economy: Number(st.economyRate || 0),
+        isCurrent: p.activeName === 'current bowler',
+        status: p.activeName || 'bowling',
+        _pos: Number(st.bowlingPosition || 99)
+      });
+    }
+    bowlers.sort((a, b) => a._pos - b._pos);
+
+    return {
+      batters: batters.map(({ _pos, ...rest }) => rest),
+      bowlers: bowlers.map(({ _pos, ...rest }) => rest)
+    };
+  };
+
+  const scorecard = rawInnings.map((inn, idx) => {
+    const { batters, bowlers } = buildInningsRosterStats(inn);
+    return {
+      inningsNumber: inn.period || idx + 1,
+      battingTeam: inn.battingTeam,
+      battingShort: inn.battingShort,
+      runs: inn.runs,
+      wickets: inn.wickets,
+      overs: inn.overs,
+      runRate: inn.runRate,
+      extras: inn.extras,
+      isCurrent: inn.isCurrent,
+      batters,
+      bowlers,
+      fallOfWickets: []
+    };
+  });
+
+  const activeRaw = rawInnings.find((i) => i.isCurrent) || rawInnings[rawInnings.length - 1] || null;
+  const activeCard = activeRaw
+    ? scorecard.find((s) => s.inningsNumber === activeRaw.period) || scorecard[scorecard.length - 1]
+    : null;
+  const activeBatters = activeCard ? activeCard.batters.filter((b) => !b.dismissal) : [];
+  const activeBowlers = activeCard
+    ? activeCard.bowlers.filter((bw) => bw.isCurrent).concat(activeCard.bowlers.filter((bw) => !bw.isCurrent)).slice(0, 2)
+    : [];
+
+  const activePeriod = activeRaw?.period || 1;
+  const periodPbp = (Array.isArray(pbpItems) ? pbpItems : []).filter(
+    (it) => !it.period || Number(it.period) === Number(activePeriod)
+  );
+  const oversMap = new Map();
+  for (const it of periodPbp) {
+    const ovNum = Number(it?.over?.number || 0);
+    if (ovNum <= 0) continue;
+    if (!oversMap.has(ovNum)) oversMap.set(ovNum, []);
+    oversMap.get(ovNum).push(normalizePbpBallChip(it));
+  }
+  const recentOvers = Array.from(oversMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .slice(-10)
+    .map(([over, balls]) => ({ over, balls }));
+  const currentOverBalls = recentOvers.length > 0 ? recentOvers[recentOvers.length - 1].balls : [];
+
+  const commentary = [...(Array.isArray(pbpItems) ? pbpItems : [])]
+    .reverse()
+    .map((it, idx) => {
+      const ev = String(it?.playType?.description || '').trim();
+      const shortText = String(it?.shortText || '').trim();
+      const players = shortText.includes(',') ? shortText.split(',')[0].trim() : shortText;
+      const text = stripHtml(it?.text || '');
+      const isWicket = Number(it?.over?.wickets || 0) > 0 || /\bOUT\b/i.test(ev);
+      const runs = Number(it?.over?.runs ?? it?.scoreValue ?? 0);
+      return {
+        id: String(it.id || `${it.period}-${it.sequence || idx}`),
+        innings: Number(it.period || 1),
+        over: Number(it?.over?.number || 0),
+        oversActual: it?.over?.actual !== undefined ? String(it.over.actual) : '',
+        players: players || `${team1.short} vs ${team2.short}`,
+        event: ev || (runs > 0 ? `${runs} run${runs === 1 ? '' : 's'}` : 'no run'),
+        dismissal: isWicket ? ev : '',
+        text,
+        speedKph: '',
+        isWicket,
+        isSix: !isWicket && runs === 6,
+        isFour: !isWicket && runs === 4
+      };
+    })
+    .filter((c) => c.oversActual || c.text)
+    .slice(0, 60);
+
+  const latestPbp = Array.isArray(pbpItems) && pbpItems.length > 0 ? pbpItems[pbpItems.length - 1] : null;
+  const latestChip = latestPbp ? normalizePbpBallChip(latestPbp) : null;
+  const latestBall = latestChip
+    ? {
+        label: latestChip.label,
+        event: commentary[0]?.event || '',
+        kind: latestChip.isWicket
+          ? 'wicket'
+          : latestChip.isSix
+          ? 'six'
+          : latestChip.isFour
+          ? 'four'
+          : latestChip.isExtra
+          ? 'extra'
+          : latestChip.label === '•'
+          ? 'dot'
+          : 'run',
+        over: latestChip.over || 0,
+        oversActual: commentary[0]?.oversActual || ''
+      }
+    : null;
+
+  const bowlTeam = activeRaw
+    ? teamById.get(activeRaw.teamId === team1.id ? team2.id : team1.id) || team2
+    : team2;
+
+  let remainingBalls = null;
+  let requiredRunRate = null;
+  if (activeRaw && activeRaw.ballLimit > 0) {
+    remainingBalls = Math.max(0, activeRaw.ballLimit - activeRaw.ballsUsed);
+    if (activeRaw.target && remainingBalls > 0) {
+      const needed = Math.max(0, activeRaw.target - activeRaw.runs);
+      requiredRunRate = Number(((needed * 6) / remainingBalls).toFixed(2));
+    }
+  }
+
+  const activeScore = activeRaw
+    ? {
+        battingTeam: activeRaw.battingTeam,
+        battingShort: activeRaw.battingShort,
+        battingLogo: activeRaw.battingLogo,
+        bowlingTeam: bowlTeam.name,
+        bowlingShort: bowlTeam.short,
+        bowlingLogo: bowlTeam.logoUrl,
+        inningsNumber: activeRaw.period || 1,
+        runs: activeRaw.runs,
+        wickets: activeRaw.wickets,
+        overs: activeRaw.overs,
+        overLimit: activeRaw.overLimit,
+        runRate: activeRaw.runRate,
+        requiredRunRate,
+        target: activeRaw.target,
+        remainingBalls,
+        striker: activeBatters.find((b) => b.isStriker) || activeBatters[0] || null,
+        nonStriker: activeBatters.find((b) => !b.isStriker) || activeBatters[1] || null,
+        currentBowler: activeBowlers.find((bw) => bw.isCurrent) || activeBowlers[0] || null,
+        currentOverBalls
+      }
+    : null;
+
+  const statusObj = comp.status || {};
+  const typeState = String(statusObj.type?.state || '').toLowerCase();
+  const statusText = String(statusObj.summary || statusObj.type?.description || statusObj.type?.detail || '').trim();
+  const state = typeState === 'post' ? 'result' : typeState === 'in' || activeScore ? 'live' : 'upcoming';
+
+  const playingXI = rosters
+    .map((r) => {
+      const t = teamById.get(String(r.team?.id || '')) || { name: r.team?.displayName || 'Team', short: r.team?.abbreviation || 'TM', logoUrl: '' };
+      const players = (Array.isArray(r.roster) ? r.roster : [])
+        .filter((p) => p.starter !== false)
+        .slice(0, 11)
+        .map((p, idx) => ({
+          id: String(p.athlete?.id || idx),
+          name: p.athlete?.displayName || p.athlete?.battingName || 'Player',
+          role: p.position?.name && p.position.name !== 'Unknown' ? p.position.name : '',
+          isCaptain: Boolean(p.captain),
+          isKeeper: false
+        }));
+      return players.length > 0 ? { teamName: t.name, teamShort: t.short, logoUrl: t.logoUrl, players } : null;
+    })
+    .filter(Boolean);
+
+  const venueObj = summary?.gameInfo?.venue || {};
+  const seriesName = lookupSeriesName(matchId) || inferSeriesFromTitle(`${team1.name} vs ${team2.name}`);
+  const notes = Array.isArray(summary?.notes) ? summary.notes.map((n) => stripHtml(n.text || n.headline || '')).filter(Boolean) : [];
+  const tossNote = notes.find((n) => /toss|elected|chose|opt to/i.test(n)) || (/toss/i.test(statusText) ? statusText : '');
+  const format = String(comp.class?.eventType || comp.description || 'Live');
+
+  const matchInfo = {
+    matchLabel: String(comp.description || '').trim(),
+    seriesName,
+    format,
+    venue: String(venueObj.fullName || venueObj.shortName || '').trim(),
+    city: String(venueObj.address?.city || '').trim(),
+    country: String(venueObj.address?.country || '').trim(),
+    dateText: comp.date || '',
+    toss: tossNote,
+    pitchCondition: '',
+    weather: '',
+    umpires: [],
+    playingXI,
+    headToHead: []
+  };
+
+  return {
+    matchId: String(matchId),
+    title: `${team1.name} vs ${team2.name}`,
+    seriesName,
+    venue: matchInfo.venue,
+    format: matchInfo.format,
+    status: statusText || 'Live update',
+    state,
+    team1,
+    team2,
+    activeInnings: activeScore,
+    innings: rawInnings.map((i, idx) => ({
+      inningsNumber: i.period || idx + 1,
+      battingTeam: i.battingTeam,
+      battingShort: i.battingShort,
+      runs: i.runs,
+      wickets: i.wickets,
+      overs: i.overs,
+      overLimit: i.overLimit,
+      runRate: i.runRate,
+      isCurrent: i.isCurrent,
+      eventName: null
+    })),
+    batters: activeBatters,
+    bowlers: activeBowlers,
+    recentOvers,
+    latestBall,
+    matchInfo,
+    scorecard,
+    commentary,
+    cricinfoUrl: `https://www.espncricinfo.com/ci/engine/match/${matchId}.html`,
+    source: 'espn_summary_api',
+    limitedDetails: false,
+    updatedAt: new Date().toISOString()
+  };
+}
+
 export function getMatchFingerprint(detail) {
   if (!detail) return '';
   const a = detail.activeInnings;
@@ -1272,6 +1656,62 @@ export function createWorldMatchesService() {
           fingerprint
         });
         return parsed;
+      }
+    } catch {
+      // Fall through to ESPN Summary API / RSS fallback
+    }
+
+    // Cloud-safe ESPN Summary + PlayByPlay API (works on Vercel / AWS where espncricinfo.com returns 403)
+    try {
+      let seriesId = lookupSeriesId(id);
+      if (!seriesId) {
+        await getWorldMatches({ forceRefresh: false });
+        seriesId = lookupSeriesId(id);
+      }
+      if (seriesId) {
+        const headers = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
+        const [sumRes, pbp1Res] = await Promise.all([
+          fetch(ESPN_SUMMARY_URL(seriesId, id), { headers }),
+          fetch(ESPN_PLAYBYPLAY_URL(seriesId, id, 1), { headers })
+        ]);
+        if (sumRes.ok) {
+          const sumJson = await sumRes.json();
+          let pbpItems = [];
+          if (pbp1Res.ok) {
+            const pbp1 = await pbp1Res.json();
+            const pageCount = Number(pbp1?.commentary?.pageCount || 1);
+            if (pageCount <= 1) {
+              pbpItems = Array.isArray(pbp1?.commentary?.items) ? pbp1.commentary.items : [];
+            } else {
+              const pagesToFetch = pageCount > 2 ? [pageCount - 1, pageCount] : [pageCount];
+              const extraPages = await Promise.all(
+                pagesToFetch.map((p) =>
+                  fetch(ESPN_PLAYBYPLAY_URL(seriesId, id, p), { headers })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .catch(() => null)
+                )
+              );
+              const merged = pageCount === 2 && Array.isArray(pbp1?.commentary?.items) ? [...pbp1.commentary.items] : [];
+              for (const pg of extraPages) {
+                if (Array.isArray(pg?.commentary?.items)) merged.push(...pg.commentary.items);
+              }
+              pbpItems = merged;
+            }
+          }
+          const parsed = parseEspnSummaryDetail(id, sumJson, pbpItems);
+          const fingerprint = getMatchFingerprint(parsed);
+          if (cached?.fingerprint && cached.fingerprint !== fingerprint) {
+            metrics.lastChangeAt = new Date().toISOString();
+          }
+          detailCache.set(id, {
+            data: parsed,
+            fetchedAt: now,
+            etag: null,
+            lastModified: null,
+            fingerprint
+          });
+          return parsed;
+        }
       }
     } catch {
       // Fall through to RSS fallback
