@@ -1,15 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, ExternalLink, Info, RefreshCw, Send, Sparkles } from 'lucide-react';
+import { BarChart3, ChevronRight, ExternalLink, Info, RefreshCw, Send, MessageCircleQuestion } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import LiveFeed from './LiveFeed.jsx';
-import StatsPanel from './StatsPanel.jsx';
-import PredictionsPanel from './PredictionsPanel.jsx';
-import AskMatchPanel from './AskMatchPanel.jsx';
-
-function getFlagClass(code) {
-  const known = ['IND', 'SL', 'AUS', 'BLR', 'CHE', 'REN', 'HUR'];
-  return known.includes(code) ? `flag-${code}` : 'flag-DEFAULT';
-}
+import TeamLogo from './TeamLogo.jsx';
 
 function ballDotClass(label, isWicket, isExtra) {
   const l = String(label || '').toUpperCase();
@@ -33,160 +25,87 @@ function estimateWinProbability({ runs, wickets, runRate, target, remainingBalls
 }
 
 export default function LiveMatchCrexView({
-  kind, // 'real' | 'sim'
-  subTab, // 'live' | 'commentary' | 'scorecard' | 'graphs' | 'predict' | 'ask'
+  subTab,
   onChangeSubTab,
-  // Real props
   realDetail,
   realLoading,
   realError,
   lastPollSec,
-  onRefreshReal,
-  // Sim props
-  simMatchId,
-  simScorecard,
-  simBalls,
-  simLoading,
-  simError,
-  simSummaries,
-  user,
-  predictionData,
-  leaderboard,
-  onPredictionSubmitted,
-  onRequireAuth
+  onRefreshReal
 }) {
-  const [realQ, setRealQ] = useState('');
-  const [realAsking, setRealAsking] = useState(false);
-  const [realQA, setRealQA] = useState([]);
+  const [question, setQuestion] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [qaList, setQaList] = useState([]);
 
-  // Normalize active view model for both REAL & SIM matches
   const vm = useMemo(() => {
-    if (kind === 'real' && realDetail) {
-      const a = realDetail.activeInnings;
-      const batters = realDetail.batters || [];
-      const bowlers = realDetail.bowlers || [];
-      const recentOvers = realDetail.recentOvers || [];
-      const latestOver = recentOvers[recentOvers.length - 1] || null;
-      const overRuns = latestOver
-        ? latestOver.balls.reduce((sum, b) => {
-            const n = parseInt(b.label, 10);
-            return sum + (Number.isNaN(n) ? (b.isExtra ? 1 : 0) : n);
-          }, 0)
-        : 0;
-      const lastComm = realDetail.commentary?.[0];
-      const callout =
-        realDetail.state === 'result'
-          ? 'RESULT'
-          : lastComm?.isWicket
-          ? 'WICKET!'
-          : lastComm?.isSix
-          ? 'SIX!'
-          : lastComm?.isFour
-          ? 'FOUR!'
-          : a
-          ? 'LIVE'
-          : 'SCHEDULED';
+    if (!realDetail) return null;
+    const a = realDetail.activeInnings;
+    const batters = realDetail.batters || [];
+    const bowlers = realDetail.bowlers || [];
+    const recentOvers = realDetail.recentOvers || [];
+    const latestOver = recentOvers[recentOvers.length - 1] || null;
+    const overRuns = latestOver
+      ? latestOver.balls.reduce((sum, b) => {
+          const n = parseInt(b.label, 10);
+          return sum + (Number.isNaN(n) ? (b.isExtra ? 1 : 0) : n);
+        }, 0)
+      : 0;
+    const lastComm = realDetail.commentary?.[0];
+    const callout =
+      realDetail.state === 'result'
+        ? 'Result'
+        : lastComm?.isWicket
+        ? 'Wicket'
+        : lastComm?.isSix
+        ? 'Six'
+        : lastComm?.isFour
+        ? 'Four'
+        : a
+        ? 'Live'
+        : 'Scheduled';
 
-      const winA = a
-        ? estimateWinProbability({
-            runs: a.runs,
-            wickets: a.wickets,
-            runRate: a.runRate,
-            target: a.target,
-            remainingBalls: a.remainingBalls,
-            requiredRunRate: a.requiredRunRate,
-            battingFirst: !a.target
-          })
-        : 50;
+    const winA = a && !realDetail.limitedDetails
+      ? estimateWinProbability({
+          runs: a.runs,
+          wickets: a.wickets,
+          runRate: a.runRate,
+          target: a.target,
+          remainingBalls: a.remainingBalls,
+          requiredRunRate: a.requiredRunRate,
+          battingFirst: !a.target
+        })
+      : 50;
 
-      return {
-        title: realDetail.title,
-        venue: realDetail.venue || realDetail.seriesName,
-        status: realDetail.status,
-        batName: a?.battingTeam || realDetail.team1.name,
-        batShort: a?.battingShort || realDetail.team1.short,
-        bowlName: a?.bowlingTeam || realDetail.team2.name,
-        bowlShort: a?.bowlingShort || realDetail.team2.short,
-        inningsList: realDetail.innings || [],
-        score: a ? `${a.runs}-${a.wickets}` : '—',
-        overs: a?.overs || '',
-        crr: a && a.runRate !== null && a.runRate !== undefined ? Number(a.runRate).toFixed(2) : null,
-        ballsLeft: a?.remainingBalls ?? null,
-        target: a?.target || null,
-        rrr: a?.requiredRunRate ?? null,
-        limitedDetails: Boolean(realDetail.limitedDetails),
-        callout,
-        calloutSub: realDetail.status,
-        overLabel: latestOver ? `Over ${latestOver.over}` : 'Current Over',
-        overBalls: (latestOver?.balls || []).map((b, i) => ({
-          key: `${b.over}-${b.ballNum}-${i}`,
-          label: b.label,
-          isWicket: b.isWicket,
-          isExtra: b.isExtra
-        })),
-        overSum: overRuns,
-        prevOver: recentOvers.length > 1 ? recentOvers[recentOvers.length - 2] : null,
-        winPctA: winA,
-        winPctB: 100 - winA,
-        batters: batters.map((b) => ({
-          name: b.name,
-          isStriker: b.isStriker,
-          runs: b.runs,
-          balls: b.balls,
-          fours: b.fours,
-          sixes: b.sixes,
-          sr: Number(b.strikeRate || 0).toFixed(1)
-        })),
-        bowlers: bowlers.map((bw) => ({
-          name: bw.name,
-          figures: `${bw.wickets}-${bw.runs}`,
-          overs: bw.overs,
-          econ: Number(bw.economy || 0).toFixed(2)
-        })),
-        partnership: null,
-        lastWkt: null,
-        cricinfoUrl: realDetail.cricinfoUrl,
-        recentOversChart: recentOvers.map((ov) => ({
-          over: ov.over,
-          runs: ov.balls.reduce((acc, b) => {
-            const n = parseInt(b.label, 10);
-            return acc + (Number.isNaN(n) ? (b.isExtra ? 1 : 0) : n);
-          }, 0),
-          wickets: ov.balls.filter((b) => b.isWicket).length
-        }))
-      };
-    }
-
-    if (kind === 'sim' && simScorecard) {
-      const a = simScorecard.activeInnings;
-      const innObj = simScorecard.innings?.[(simScorecard.currentInnings || 1) - 1] || simScorecard.innings?.[0];
-      const overSummaries = innObj?.overSummaries || [];
-      const curOv = overSummaries[overSummaries.length - 1] || null;
-      const prevOv = overSummaries.length > 1 ? overSummaries[overSummaries.length - 2] : null;
-      const lastBall = simScorecard.lastBall;
-      const callout =
-        simScorecard.phase === 'completed'
-          ? 'FINAL'
-          : lastBall?.isWicket
-          ? 'WICKET!'
-          : lastBall?.runsBatter === 6
-          ? 'SIX!'
-          : lastBall?.runsBatter === 4
-          ? 'FOUR!'
-          : 'LIVE';
-
-      const winA = estimateWinProbability({
-        runs: a.runs,
-        wickets: a.wickets,
-        runRate: a.runRate,
-        target: simScorecard.target,
-        remainingBalls: simScorecard.remainingBalls,
-        requiredRunRate: simScorecard.requiredRunRate,
-        battingFirst: !simScorecard.target
-      });
-
-      const lastFow = innObj?.fallOfWickets?.[innObj.fallOfWickets.length - 1];
-      const batters = [a.striker, a.nonStriker].filter(Boolean).map((b) => ({
+    return {
+      title: realDetail.title,
+      venue: realDetail.venue || realDetail.seriesName,
+      status: realDetail.status,
+      batName: a?.battingTeam || realDetail.team1.name,
+      batShort: a?.battingShort || realDetail.team1.short,
+      batLogo: a?.battingLogo || realDetail.team1.logoUrl || '',
+      bowlName: a?.bowlingTeam || realDetail.team2.name,
+      bowlShort: a?.bowlingShort || realDetail.team2.short,
+      bowlLogo: a?.bowlingLogo || realDetail.team2.logoUrl || '',
+      inningsList: realDetail.innings || [],
+      limitedDetails: Boolean(realDetail.limitedDetails),
+      score: a ? `${a.runs}-${a.wickets}` : '—',
+      overs: a?.overs || '',
+      crr: a && a.runRate !== null && a.runRate !== undefined ? Number(a.runRate).toFixed(2) : null,
+      ballsLeft: a?.remainingBalls ?? null,
+      target: a?.target || null,
+      rrr: a?.requiredRunRate ?? null,
+      callout,
+      overLabel: latestOver ? `Over ${latestOver.over}` : 'Current Over',
+      overBalls: (latestOver?.balls || []).map((b, i) => ({
+        key: `${b.over}-${b.ballNum}-${i}`,
+        label: b.label,
+        isWicket: b.isWicket,
+        isExtra: b.isExtra
+      })),
+      overSum: overRuns,
+      winPctA: winA,
+      winPctB: 100 - winA,
+      batters: batters.map((b) => ({
         name: b.name,
         isStriker: b.isStriker,
         runs: b.runs,
@@ -194,90 +113,58 @@ export default function LiveMatchCrexView({
         fours: b.fours,
         sixes: b.sixes,
         sr: Number(b.strikeRate || 0).toFixed(1)
-      }));
+      })),
+      bowlers: bowlers.map((bw) => ({
+        name: bw.name,
+        figures: `${bw.wickets}-${bw.runs}`,
+        overs: bw.overs,
+        econ: Number(bw.economy || 0).toFixed(2)
+      })),
+      cricinfoUrl: realDetail.cricinfoUrl,
+      recentOversChart: recentOvers.map((ov) => ({
+        over: ov.over,
+        runs: ov.balls.reduce((acc, b) => {
+          const n = parseInt(b.label, 10);
+          return acc + (Number.isNaN(n) ? (b.isExtra ? 1 : 0) : n);
+        }, 0),
+        wickets: ov.balls.filter((b) => b.isWicket).length
+      }))
+    };
+  }, [realDetail]);
 
-      return {
-        title: simScorecard.title,
-        venue: simScorecard.venue,
-        status: simScorecard.resultText || `Seq #${simScorecard.lastSeq} · Live Sim`,
-        batName: a.battingTeam,
-        batShort: a.battingShort,
-        bowlName: a.bowlingTeam,
-        bowlShort: a.bowlingShort,
-        inningsList: simScorecard.innings || [],
-        limitedDetails: false,
-        score: `${a.runs}-${a.wickets}`,
-        overs: a.overs,
-        crr: Number(a.runRate || 0).toFixed(2),
-        ballsLeft: simScorecard.remainingBalls,
-        target: simScorecard.target,
-        rrr: simScorecard.requiredRunRate,
-        callout,
-        calloutSub: simScorecard.resultText || `Cycle #${simScorecard.cycle} · Seq #${simScorecard.lastSeq}`,
-        overLabel: `Over ${curOv?.over || simScorecard.currentOver}`,
-        overBalls: (a.currentOverBalls || []).map((b) => ({
-          key: b.seq,
-          label: b.label,
-          isWicket: b.isWicket,
-          isExtra: Boolean(b.extraType)
-        })),
-        overSum: curOv?.runs || 0,
-        prevOver: prevOv ? { over: prevOv.over, sum: prevOv.runs } : null,
-        winPctA: winA,
-        winPctB: 100 - winA,
-        batters,
-        bowlers: a.currentBowler
-          ? [
-              {
-                name: a.currentBowler.name,
-                figures: `${a.currentBowler.wickets}-${a.currentBowler.runs}`,
-                overs: a.currentBowler.overs,
-                econ: Number(a.currentBowler.economy || 0).toFixed(2)
-              }
-            ]
-          : [],
-        partnership: a.currentPartnership ? `${a.currentPartnership.runs} (${a.currentPartnership.balls})` : null,
-        lastWkt: lastFow ? `${lastFow.batter} ${lastFow.score}/${lastFow.wicketNumber}` : null,
-        cricinfoUrl: null,
-        recentOversChart: overSummaries.map((o) => ({ over: o.over, runs: o.runs, wickets: o.wickets }))
-      };
-    }
-
-    return null;
-  }, [kind, realDetail, simScorecard]);
-
-  async function submitRealAsk(rawQ) {
-    const q = String(rawQ || '').trim();
+  async function submitQuestion(e) {
+    e.preventDefault();
+    const q = question.trim();
     if (!q || !realDetail?.matchId) return;
-    setRealAsking(true);
-    setRealQ('');
+    setAsking(true);
+    setQuestion('');
     try {
       const res = await apiRequest(`/api/world-matches/${realDetail.matchId}/ask`, {
         method: 'POST',
         body: { question: q }
       });
-      setRealQA((p) => [...p, { id: `${Date.now()}`, question: q, answer: res.answer, refused: res.refused }]);
+      setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: res.answer, refused: res.refused }]);
     } catch (err) {
-      setRealQA((p) => [...p, { id: `${Date.now()}`, question: q, answer: err.message, refused: true }]);
+      setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: err.message, refused: true }]);
     } finally {
-      setRealAsking(false);
+      setAsking(false);
     }
   }
 
-  if ((kind === 'real' && realLoading && !realDetail) || (kind === 'sim' && simLoading && !simScorecard)) {
+  if (realLoading && !realDetail) {
     return (
-      <div className="state-box">
-        <div className="spinner" />
-        <span>Loading live match data...</span>
+      <div className="state-box" role="status">
+        <div className="spinner" aria-hidden="true" />
+        <span>Loading live match...</span>
       </div>
     );
   }
 
-  if (kind === 'real' && realError && !realDetail) {
+  if (realError && !realDetail) {
     return (
       <div className="state-box" role="alert">
         <span style={{ color: 'var(--coral)' }}>{realError}</span>
-        <button type="button" className="btn-primary" onClick={onRefreshReal}>Retry Live Feed</button>
+        <button type="button" className="btn-primary" onClick={onRefreshReal}>Retry</button>
       </div>
     );
   }
@@ -288,13 +175,16 @@ export default function LiveMatchCrexView({
 
   return (
     <div className="crex-desktop-grid">
-      {/* PRIMARY COLUMN */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* HERO CARD (Screenshot 2 exact signature!) */}
-        <section className="crex-live-hero" aria-label="Live scoreboard" aria-live="polite">
+        <section className="crex-live-hero" aria-label="Live scoreboard">
           <div className="crex-hero-top">
-            <div className="crex-score-side">
-              <span className={`crex-big-flag ${getFlagClass(vm.batShort)}`} aria-hidden="true">{vm.batShort}</span>
+            <div
+              className="crex-score-side"
+              role="status"
+              aria-live="polite"
+              aria-label={`${vm.batName} ${vm.score}${vm.overs ? ` in ${vm.overs} overs` : ''}, ${vm.callout}`}
+            >
+              <TeamLogo logoUrl={vm.batLogo} name={vm.batName} short={vm.batShort} size={46} />
               <div>
                 <div className="crex-team-code">{vm.batName}</div>
                 <div className="crex-score-line tabular">
@@ -308,61 +198,54 @@ export default function LiveMatchCrexView({
 
             <div className="crex-callout-side">
               <div className="crex-callout-text">{vm.callout}</div>
-              <div className="crex-callout-sub">
-                {kind === 'real' ? `Updated ${lastPollSec}s ago` : vm.calloutSub}
-              </div>
+              <div className="crex-callout-sub tabular">Updated {lastPollSec}s ago</div>
             </div>
           </div>
 
-          {/* CRR & Balls Left Strip */}
           <div className="crex-rate-bar tabular">
-            <span>
-              {vm.crr !== null ? (
-                <>CRR: <strong>{vm.crr}</strong></>
-              ) : (
-                <strong>Live RSS Score</strong>
-              )}
-            </span>
+            <span>{vm.crr !== null ? <>CRR: <strong>{vm.crr}</strong></> : <strong>Live score</strong>}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               {vm.target ? <span>Target: <strong>{vm.target}</strong></span> : null}
               {vm.rrr !== null && vm.rrr !== undefined ? <span>RRR: <strong>{Number(vm.rrr).toFixed(2)}</strong></span> : null}
               {vm.ballsLeft !== null && <span>Balls left: <strong>{vm.ballsLeft}</strong></span>}
-              {kind === 'real' && vm.cricinfoUrl && (
-                <a
-                  href={vm.cricinfoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ color: 'var(--cream)', fontSize: '0.75rem', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                >
-                  Full Scorecard <ExternalLink size={12} />
-                </a>
-              )}
-              {kind === 'real' && (
-                <button
-                  type="button"
-                  onClick={onRefreshReal}
-                  style={{ border: 'none', background: 'transparent', color: 'var(--sky-bright)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.76rem', fontWeight: 700 }}
-                  title="Refresh live score"
-                >
-                  <RefreshCw size={12} className={realLoading ? 'spin-icon' : ''} /> Sync
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={onRefreshReal}
+                aria-label="Refresh live match"
+                disabled={realLoading}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--sky-bright)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  minHeight: 32,
+                  padding: '2px 6px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700
+                }}
+              >
+                <RefreshCw size={13} className={realLoading ? 'spin-icon' : ''} aria-hidden="true" />
+                Sync
+              </button>
             </div>
           </div>
 
           {vm.limitedDetails ? (
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12, background: 'var(--bg-card)' }}>
+            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div className="mc-team-row">
                   <span className="mc-team-id">
-                    <span className={`mc-flag ${getFlagClass(vm.batShort)}`} aria-hidden="true">{vm.batShort}</span>
+                    <TeamLogo logoUrl={vm.batLogo} name={vm.batName} short={vm.batShort} size={30} />
                     <span className="mc-team-name active">{vm.batName}</span>
                   </span>
                   <span className="mc-score live-num tabular" style={{ fontSize: '1.35rem' }}>{vm.score}</span>
                 </div>
                 <div className="mc-team-row">
                   <span className="mc-team-id">
-                    <span className={`mc-flag ${getFlagClass(vm.bowlShort)}`} aria-hidden="true">{vm.bowlShort}</span>
+                    <TeamLogo logoUrl={vm.bowlLogo} name={vm.bowlName} short={vm.bowlShort} size={30} />
                     <span className="mc-team-name">{vm.bowlName}</span>
                   </span>
                   {vm.inningsList?.[1] ? (
@@ -374,60 +257,52 @@ export default function LiveMatchCrexView({
                   )}
                 </div>
               </div>
-
-              <div style={{ fontSize: '0.8rem', color: 'var(--cream)', fontWeight: 600 }}>
-                {vm.status}
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--border-soft)' }}>
-                {vm.cricinfoUrl && (
-                  <a
-                    href={vm.cricinfoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-primary"
-                    style={{ textDecoration: 'none' }}
-                  >
-                    Full Scorecard <ExternalLink size={14} />
-                  </a>
-                )}
-                <button type="button" className="btn-secondary" onClick={onRefreshReal} disabled={realLoading}>
-                  <RefreshCw size={13} className={realLoading ? 'spin-icon' : ''} /> Refresh Score
-                </button>
-              </div>
-              <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>
-                Live score auto-updates every 8s via ESPNcricinfo RSS.
-              </div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--cream)', fontWeight: 600 }}>{vm.status}</div>
+              {vm.cricinfoUrl && (
+                <a href={vm.cricinfoUrl} target="_blank" rel="noopener noreferrer" className="btn-primary" style={{ textDecoration: 'none', alignSelf: 'flex-start' }}>
+                  Full scorecard
+                  <ExternalLink size={14} aria-hidden="true" />
+                  <span className="sr-only">(opens in new tab)</span>
+                </a>
+              )}
             </div>
           ) : (
             <>
-              {/* Over Ball Bubbles Strip */}
               <div className="crex-over-strip">
                 <span className="crex-over-tag">{vm.overLabel}</span>
-                {vm.overBalls.length === 0 ? (
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>Waiting for ball...</span>
-                ) : (
-                  vm.overBalls.map((b) => (
-                    <span key={b.key} className={ballDotClass(b.label, b.isWicket, b.isExtra)}>
-                      {b.label}
-                    </span>
-                  ))
-                )}
+                {vm.overBalls.map((b) => (
+                  <span key={b.key} className={ballDotClass(b.label, b.isWicket, b.isExtra)}>{b.label}</span>
+                ))}
                 <span className="crex-over-sum tabular">= {vm.overSum}</span>
                 <button
                   type="button"
                   onClick={() => onChangeSubTab('graphs')}
-                  style={{ marginLeft: 'auto', border: 'none', background: 'transparent', color: 'var(--text-muted)', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  aria-label="View runs per over graph"
+                  style={{
+                    marginLeft: 'auto',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-muted)',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 2,
+                    minHeight: 32,
+                    padding: '2px 4px'
+                  }}
                 >
-                  Overs &rsaquo;
+                  <span>Overs</span>
+                  <ChevronRight size={14} aria-hidden="true" />
                 </button>
               </div>
 
-              {/* Realtime Win % Bar */}
               <div className="crex-winprob">
                 <div className="crex-winprob-top">
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5, margin: '0 auto' }}>
-                    <Info size={12} /> Realtime Win % <span style={{ color: 'var(--text-dim)' }}>(Run-rate model)</span>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Info size={13} aria-hidden="true" /> Win estimate (run-rate model)
                   </span>
                 </div>
                 <div className="crex-winprob-nums tabular">
@@ -435,7 +310,11 @@ export default function LiveMatchCrexView({
                     <span className="crex-wp-code">{vm.batShort}</span>
                     <span className="crex-wp-pct">{vm.winPctA}%</span>
                   </div>
-                  <div className="crex-wp-track">
+                  <div
+                    className="crex-wp-track"
+                    role="img"
+                    aria-label={`Win estimate: ${vm.batShort} ${vm.winPctA}%, ${vm.bowlShort} ${vm.winPctB}%`}
+                  >
                     <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
                     <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />
                   </div>
@@ -446,77 +325,58 @@ export default function LiveMatchCrexView({
                 </div>
               </div>
 
-              {/* Batter Table */}
               <div className="crex-table-section">
-                <table className="crex-table">
+                <table className="crex-table" aria-label="Current batters">
                   <thead>
                     <tr>
-                      <th>Batter</th>
-                      <th className="num">R (B)</th>
-                      <th className="num">4s</th>
-                      <th className="num">6s</th>
-                      <th className="num">SR</th>
+                      <th scope="col">Batter</th>
+                      <th scope="col" className="num">R (B)</th>
+                      <th scope="col" className="num">4s</th>
+                      <th scope="col" className="num">6s</th>
+                      <th scope="col" className="num">SR</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {vm.batters.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
-                          Batters updating...
+                    {vm.batters.map((b) => (
+                      <tr key={b.name}>
+                        <td className="player-cell">
+                          {b.name}
+                          {b.isStriker ? (
+                            <>
+                              <span aria-hidden="true"> *</span>
+                              <span className="sr-only"> (on strike)</span>
+                            </>
+                          ) : null}
                         </td>
+                        <td className="num tabular runs-bold">{b.runs} ({b.balls})</td>
+                        <td className="num tabular">{b.fours}</td>
+                        <td className="num tabular">{b.sixes}</td>
+                        <td className="num tabular">{b.sr}</td>
                       </tr>
-                    ) : (
-                      vm.batters.map((b) => (
-                        <tr key={b.name}>
-                          <td className="player-cell">
-                            {b.name} {b.isStriker && <span aria-label="on strike" style={{ marginLeft: 4 }}>🏏</span>}
-                          </td>
-                          <td className="num tabular runs-bold">{b.runs} ({b.balls})</td>
-                          <td className="num tabular">{b.fours}</td>
-                          <td className="num tabular">{b.sixes}</td>
-                          <td className="num tabular">{b.sr}</td>
-                        </tr>
-                      ))
-                    )}
+                    ))}
                   </tbody>
                 </table>
-
-                {(vm.partnership || vm.lastWkt) && (
-                  <div className="crex-pship-row tabular">
-                    <span className="crex-pship-link">{vm.partnership ? `P'ship: ${vm.partnership} ›` : ''}</span>
-                    <span className="crex-last-wkt">{vm.lastWkt ? `Last wkt: ${vm.lastWkt}` : ''}</span>
-                  </div>
-                )}
               </div>
 
-              {/* Bowler Table */}
               <div className="crex-table-section">
-                <table className="crex-table">
+                <table className="crex-table" aria-label="Current bowlers">
                   <thead>
                     <tr>
-                      <th>Bowler</th>
-                      <th className="num">W-R</th>
-                      <th className="num">Overs</th>
-                      <th className="num">Econ</th>
+                      <th scope="col">Bowler</th>
+                      <th scope="col" className="num">W-R</th>
+                      <th scope="col" className="num">Overs</th>
+                      <th scope="col" className="num">Econ</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {vm.bowlers.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 14 }}>
-                          Bowlers updating...
-                        </td>
+                    {vm.bowlers.map((bw) => (
+                      <tr key={bw.name}>
+                        <td className="player-cell">{bw.name}</td>
+                        <td className="num tabular runs-bold">{bw.figures}</td>
+                        <td className="num tabular">{bw.overs}</td>
+                        <td className="num tabular">{bw.econ}</td>
                       </tr>
-                    ) : (
-                      vm.bowlers.map((bw) => (
-                        <tr key={bw.name}>
-                          <td className="player-cell">{bw.name}</td>
-                          <td className="num tabular runs-bold">{bw.figures}</td>
-                          <td className="num tabular">{bw.overs}</td>
-                          <td className="num tabular">{bw.econ}</td>
-                        </tr>
-                      ))
-                    )}
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -524,38 +384,59 @@ export default function LiveMatchCrexView({
           )}
         </section>
 
-        {/* Sub-tab Specific Views */}
-        {subTab === 'scorecard' && kind === 'sim' && (
-          <div className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title">Full Match Scorecard</h3>
-            </div>
-            <StatsPanel scorecard={simScorecard} summaries={simSummaries} />
-          </div>
-        )}
-
         {subTab === 'graphs' && (
-          <section className="panel">
+          <section className="panel" aria-label="Runs per over chart">
             <div className="panel-header">
-              <h3 className="panel-title"><BarChart3 size={16} color="var(--sky)" /> Runs per Over Graph</h3>
-              <span className="source-badge">Red dot = wicket</span>
+              <h3 className="panel-title">
+                <BarChart3 size={16} color="var(--sky)" aria-hidden="true" /> Runs per over
+              </h3>
+              <span
+                className="source-badge"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.72rem' }}
+              >
+                <span
+                  style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--coral)', display: 'inline-block' }}
+                  aria-hidden="true"
+                />
+                Wicket over
+              </span>
             </div>
             <div className="panel-body">
               {vm.recentOversChart.length === 0 ? (
-                <div className="state-box">No over data yet.</div>
+                <div className="state-box">No over breakdown available yet.</div>
               ) : (
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 180, paddingTop: 22, overflowX: 'auto' }}>
+                <div
+                  style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 180, paddingTop: 22, overflowX: 'auto' }}
+                  role="list"
+                  aria-label="Recent overs runs breakdown"
+                >
                   {vm.recentOversChart.map((ov) => {
                     const h = Math.max(8, Math.round((ov.runs / maxRuns) * 130));
-                    const bg = ov.wickets > 0 ? 'var(--coral)' : ov.runs >= 11 ? '#7c3aed' : 'var(--sky-fill)';
+                    const bg = ov.wickets > 0 ? 'var(--coral)' : ov.runs >= 11 ? 'var(--amber)' : 'var(--sky-fill)';
+                    const barLabel = `Over ${ov.over}: ${ov.runs} ${ov.runs === 1 ? 'run' : 'runs'}${
+                      ov.wickets > 0 ? `, ${ov.wickets} ${ov.wickets === 1 ? 'wicket' : 'wickets'}` : ''
+                    }`;
                     return (
-                      <div key={ov.over} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 30, flex: 1 }}>
+                      <div
+                        key={ov.over}
+                        role="listitem"
+                        aria-label={barLabel}
+                        title={barLabel}
+                        style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 30, flex: 1 }}
+                      >
                         {ov.wickets > 0 && (
-                          <div style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--coral)', marginBottom: 4 }} />
+                          <div
+                            style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--coral)', marginBottom: 4 }}
+                            aria-hidden="true"
+                          />
                         )}
-                        <span className="tabular" style={{ fontSize: '0.72rem', fontWeight: 700, marginBottom: 3 }}>{ov.runs}</span>
-                        <div style={{ width: '100%', maxWidth: 32, height: h, background: bg, borderRadius: '6px 6px 2px 2px' }} />
-                        <span className="tabular" style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginTop: 5 }}>Ov {ov.over}</span>
+                        <span className="tabular" style={{ fontSize: '0.72rem', fontWeight: 700, marginBottom: 3 }} aria-hidden="true">
+                          {ov.runs}
+                        </span>
+                        <div style={{ width: '100%', maxWidth: 32, height: h, background: bg, borderRadius: '6px 6px 2px 2px' }} aria-hidden="true" />
+                        <span className="tabular" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 5 }} aria-hidden="true">
+                          Ov {ov.over}
+                        </span>
                       </div>
                     );
                   })}
@@ -565,115 +446,99 @@ export default function LiveMatchCrexView({
           </section>
         )}
 
-        {subTab === 'commentary' && (
-          <section className="panel">
+        {subTab === 'ask' && (
+          <section className="panel" aria-label="Match Q&A">
             <div className="panel-header">
-              <h3 className="panel-title">Ball-by-Ball Commentary</h3>
-              {vm.cricinfoUrl && (
-                <a href={vm.cricinfoUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: '0.74rem', color: 'var(--sky-bright)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  ESPNcricinfo <ExternalLink size={12} />
-                </a>
+              <h3 className="panel-title">
+                <MessageCircleQuestion size={16} color="var(--sky)" aria-hidden="true" /> Match Q&A
+              </h3>
+              <span className="source-badge">Live data only</span>
+            </div>
+            <div className="messages-scroll" aria-live="polite">
+              {qaList.length === 0 ? (
+                <div className="state-box">Ask about the current score, batters, bowlers, run rate, or latest delivery.</div>
+              ) : (
+                qaList.map((it) => (
+                  <React.Fragment key={it.id}>
+                    <div className="ask-question">{it.question}</div>
+                    <div className={`ask-answer ${it.refused ? 'refused' : ''}`}>{it.answer}</div>
+                  </React.Fragment>
+                ))
+              )}
+              {asking && (
+                <div style={{ fontSize: '0.78rem', color: 'var(--sky)' }} role="status">
+                  Checking live match data...
+                </div>
               )}
             </div>
-            {kind === 'sim' ? (
-              <LiveFeed balls={simBalls} loading={simLoading} error={simError} />
-            ) : (
-              <div className="feed-list">
-                {(realDetail?.commentary || []).map((c) => (
-                  <article key={c.id} className={`feed-item ${c.isWicket ? 'wicket-row' : c.isSix ? 'six-row' : c.isFour ? 'boundary-row' : ''}`}>
-                    <div className="feed-left">
-                      <span className={ballDotClass(c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : c.event?.slice(0, 2) || '•', c.isWicket, false)} style={{ width: 28, height: 28, fontSize: '0.7rem' }}>
-                        {c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : c.event?.replace(/\s*runs?|\s*run/i, '').slice(0, 2) || '•'}
-                      </span>
-                      <span className="feed-over tabular">{c.oversActual}</span>
-                    </div>
-                    <div className="feed-content">
-                      <div className="feed-desc"><strong>{c.players}</strong> — {c.event}</div>
-                      {c.dismissal && <div style={{ color: 'var(--coral)', fontWeight: 700, fontSize: '0.78rem' }}>{c.dismissal}</div>}
-                      {c.text && <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>{c.text}</div>}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {subTab === 'predict' && (
-          <PredictionsPanel
-            matchId={simMatchId}
-            user={user}
-            predictionData={predictionData}
-            leaderboard={leaderboard}
-            onPredictionSubmitted={onPredictionSubmitted}
-            onRequireAuth={onRequireAuth}
-          />
-        )}
-
-        {subTab === 'ask' && (
-          <section className="panel">
-            <div className="panel-header">
-              <h3 className="panel-title"><Sparkles size={16} color="var(--purple)" /> Ask This Match</h3>
-              <span className="source-badge">{kind === 'real' ? 'Live Feed' : 'SQLite Facts'}</span>
-            </div>
-            {kind === 'sim' ? (
-              <AskMatchPanel matchId={simMatchId} />
-            ) : (
-              <>
-                <div className="chips-row">
-                  {['Who is batting right now?', 'Who is bowling?', 'What is the run rate?', 'What happened on the last ball?'].map((s) => (
-                    <button key={s} type="button" className="chip" onClick={() => submitRealAsk(s)}>{s}</button>
-                  ))}
-                </div>
-                <div className="messages-scroll">
-                  {realQA.length === 0 ? (
-                    <div className="state-box">Ask anything grounded strictly in this live match feed.</div>
-                  ) : (
-                    realQA.map((it) => (
-                      <React.Fragment key={it.id}>
-                        <div className="ask-question">{it.question}</div>
-                        <div className={`ask-answer ${it.refused ? 'refused' : ''}`}>{it.answer}</div>
-                      </React.Fragment>
-                    ))
-                  )}
-                </div>
-                <form className="composer" onSubmit={(e) => { e.preventDefault(); submitRealAsk(realQ); }}>
-                  <input className="input" value={realQ} onChange={(e) => setRealQ(e.target.value)} placeholder="Ask about this live match..." disabled={realAsking} />
-                  <button className="btn-primary" type="submit" disabled={realAsking || !realQ.trim()}><Send size={15} /></button>
-                </form>
-              </>
-            )}
+            <form className="composer" onSubmit={submitQuestion}>
+              <input
+                className="input"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask about this live match..."
+                aria-label="Ask a question about this match"
+                disabled={asking}
+              />
+              <button
+                className="btn-primary"
+                type="submit"
+                disabled={asking || !question.trim()}
+                aria-label="Send question"
+              >
+                <Send size={15} aria-hidden="true" />
+              </button>
+            </form>
           </section>
         )}
       </div>
 
-      {/* RIGHT RAIL (Commentary always handy beside hero on desktop!) */}
+      {/* RIGHT RAIL: Real Live Commentary */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <section className="panel">
+        <section className="panel" aria-label="Live commentary">
           <div className="panel-header">
-            <h3 className="panel-title">Latest Commentary</h3>
-            <span className="live-chip"><span className="dot" /> {kind === 'real' ? 'REAL' : 'WS'}</span>
+            <h3 className="panel-title">Live commentary</h3>
+            {vm.cricinfoUrl && (
+              <a
+                href={vm.cricinfoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: '0.76rem', color: 'var(--sky-bright)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}
+              >
+                Scorecard
+                <ExternalLink size={12} aria-hidden="true" />
+                <span className="sr-only">(opens in new tab)</span>
+              </a>
+            )}
           </div>
-          {kind === 'sim' ? (
-            <LiveFeed balls={simBalls.slice(-14)} loading={simLoading} error={simError} />
-          ) : (
-            <div className="feed-list" style={{ maxHeight: 460 }}>
-              {(realDetail?.commentary || []).slice(0, 12).map((c) => (
+          <div className="feed-list" style={{ maxHeight: 500 }} role="log" aria-live="polite" aria-label="Live ball-by-ball commentary">
+            {(realDetail?.commentary || []).length === 0 ? (
+              <div className="state-box">No ball-by-ball commentary yet.</div>
+            ) : (
+              (realDetail?.commentary || []).map((c) => (
                 <article key={c.id} className={`feed-item ${c.isWicket ? 'wicket-row' : c.isSix ? 'six-row' : c.isFour ? 'boundary-row' : ''}`}>
                   <div className="feed-left">
-                    <span className={ballDotClass(c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : '•', c.isWicket, false)} style={{ width: 26, height: 26, fontSize: '0.68rem' }}>
+                    <span
+                      className={ballDotClass(c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : '•', c.isWicket, false)}
+                      style={{ width: 26, height: 26, fontSize: '0.68rem' }}
+                      aria-label={c.isWicket ? 'Wicket' : c.isSix ? 'Six' : c.isFour ? 'Four' : c.event || 'Dot ball'}
+                    >
                       {c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : c.event?.replace(/\s*runs?|\s*run/i, '').slice(0, 2) || '•'}
                     </span>
                     <span className="feed-over tabular">{c.oversActual}</span>
                   </div>
                   <div className="feed-content">
-                    <div className="feed-desc"><strong>{c.players}</strong> — {c.event}</div>
-                    {c.text && <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>{c.text}</div>}
+                    <div className="feed-desc" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6 }}>
+                      <strong>{c.players}</strong>
+                      <span style={{ color: 'var(--text-soft)' }}>{c.event}</span>
+                    </div>
+                    {c.dismissal && <div style={{ color: 'var(--coral)', fontWeight: 700, fontSize: '0.78rem' }}>{c.dismissal}</div>}
+                    {c.text && <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', lineHeight: 1.45 }}>{c.text}</div>}
                   </div>
                 </article>
-              ))}
-            </div>
-          )}
+              ))
+            )}
+          </div>
         </section>
       </div>
     </div>

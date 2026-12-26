@@ -5,23 +5,21 @@ import {
   Gauge,
   Home,
   LogOut,
+  MessageCircleQuestion,
   MessageSquare,
   Moon,
   Search,
-  Sparkles,
   Sun,
-  Target,
   Trophy,
   User,
   X
 } from 'lucide-react';
-import { apiRequest, cacheMatchSnapshot, getCachedMatchSnapshot, getStoredToken, getStoredUser, storeAuth } from './api.js';
+import { apiRequest, getStoredToken, getStoredUser, storeAuth } from './api.js';
 import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
 import MatchesDirectoryView from './components/MatchesDirectoryView.jsx';
 import SeriesView from './components/SeriesView.jsx';
 import LiveMatchCrexView from './components/LiveMatchCrexView.jsx';
-import PredictionsPanel from './components/PredictionsPanel.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import AskMatchPanel from './components/AskMatchPanel.jsx';
 import LiveHubPanel from './components/LiveHubPanel.jsx';
@@ -35,19 +33,24 @@ export default function App() {
   });
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    const root = document.documentElement;
+    root.setAttribute('data-theme-switching', '');
+    root.setAttribute('data-theme', theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
+    const raf = requestAnimationFrame(() => {
+      requestAnimationFrame(() => root.removeAttribute('data-theme-switching'));
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      root.removeAttribute('data-theme-switching');
+    };
   }, [theme]);
 
-  // Bottom dock section (EXACTLY 3 options): 'matches' | 'series' | 'hub'
-  // Secondary/opened screens: 'live' | 'predict' | 'ask'
+  // Bottom dock (EXACTLY 3 options): 'matches' | 'series' | 'hub'
+  // Inner views: 'live' | 'ask'
   const [section, setSection] = useState('matches');
-  // Matches directory sub-tab: 'live' | 'for_you' | 'upcoming' | 'finished'
   const [dirTab, setDirTab] = useState('for_you');
-  // Live match sub-tab: 'live' | 'commentary' | 'scorecard' | 'graphs' | 'predict' | 'ask'
   const [liveSubTab, setLiveSubTab] = useState('live');
-  // Active match source: 'real' | 'sim'
-  const [activeKind, setActiveKind] = useState('real');
   const [searchQuery, setSearchQuery] = useState('');
   const [discussOpen, setDiscussOpen] = useState(false);
 
@@ -61,18 +64,10 @@ export default function App() {
   const [lastPollMs, setLastPollMs] = useState(Date.now());
   const [lastPollSec, setLastPollSec] = useState(0);
 
-  // Interactive sim data
-  const [simMatches, setSimMatches] = useState([]);
-  const [matchId, setMatchId] = useState('demo');
-  const [scorecard, setScorecard] = useState(null);
-  const [balls, setBalls] = useState([]);
-  const [initialSince, setInitialSince] = useState(0);
+  // Live fan chat & floating reaction bubbles
+  const chatRoomId = 'demo';
   const [chatMessages, setChatMessages] = useState([]);
-  const [leaderboard, setLeaderboard] = useState([]);
-  const [predictionData, setPredictionData] = useState(null);
-  const [summaries, setSummaries] = useState([]);
-  const [simLoading, setSimLoading] = useState(true);
-  const [simError, setSimError] = useState('');
+  const [incomingReaction, setIncomingReaction] = useState(null);
 
   const [user, setUser] = useState(() => getStoredUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -99,7 +94,7 @@ export default function App() {
         setSelectedRealId((curr) => curr || data.matches[0].id);
       }
     } catch (err) {
-      setWorldData((curr) => curr || { matches: [], liveConnected: false, error: `Could not load live API (${err.message}).` });
+      setWorldData((curr) => curr || { matches: [], liveConnected: false, error: `Could not load live feed (${err.message}).` });
     } finally {
       setWorldLoading(false);
     }
@@ -127,9 +122,9 @@ export default function App() {
     return () => clearInterval(t);
   }, [fetchWorldMatches]);
 
-  // Low-latency real-match WebSocket push (beats TV telecast!) + visibility-aware fallback poll
+  // Low-latency WebSocket push for active real match + visibility-aware fallback poll
   useEffect(() => {
-    if (!selectedRealId || section !== 'live' || activeKind !== 'real') return undefined;
+    if (!selectedRealId || section !== 'live') return undefined;
     fetchRealMatchDetail(selectedRealId, false);
 
     let ws = null;
@@ -151,7 +146,18 @@ export default function App() {
             setLastPollSec(0);
             if (msg.type === 'real_match_update' && msg.delta?.ballEvent) {
               const s = msg.match.activeInnings;
-              showToast(`${s ? `${s.battingShort} ${s.runs}-${s.wickets}` : ''} · ${msg.delta.ballEvent}`, 2500);
+              const scoreLabel = s ? `${s.battingShort} ${s.runs}-${s.wickets} — ` : '';
+              showToast(`${scoreLabel}${msg.delta.ballEvent}`, 2500);
+              if (msg.delta.wicketDiff > 0) {
+                pushAlerts.notifyWicket({
+                  seq: Date.now(),
+                  scoreRuns: s?.runs ?? 0,
+                  scoreWickets: s?.wickets ?? 0,
+                  oversDisplay: s?.overs || '',
+                  batter: s?.battingTeam || 'Wicket',
+                  description: msg.match.status || 'Wicket fell!'
+                });
+              }
             }
           }
         } catch { /* ignore */ }
@@ -171,7 +177,7 @@ export default function App() {
         ws.close();
       }
     };
-  }, [section, activeKind, selectedRealId, fetchRealMatchDetail, showToast]);
+  }, [section, selectedRealId, fetchRealMatchDetail, showToast, pushAlerts]);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -181,104 +187,25 @@ export default function App() {
       .catch(() => { setUser(null); storeAuth('', null); });
   }, []);
 
-  const refreshMatchExtras = useCallback(async (targetId) => {
-    try {
-      const [lb, pred, sum] = await Promise.all([
-        apiRequest(`/api/matches/${targetId}/leaderboard`),
-        apiRequest(`/api/matches/${targetId}/predictions`),
-        apiRequest(`/api/matches/${targetId}/summaries`)
-      ]);
-      setLeaderboard(lb.leaderboard || []);
-      setPredictionData(pred);
-      setSummaries(sum.summaries || []);
-    } catch { /* ignore */ }
-  }, []);
-
-  const loadSimMatch = useCallback(async (targetId) => {
-    setSimLoading(true);
-    setSimError('');
-    try {
-      const [mRes, dRes, bRes, cRes, lbRes, pRes] = await Promise.all([
-        apiRequest('/api/matches'),
-        apiRequest(`/api/matches/${targetId}`),
-        apiRequest(`/api/matches/${targetId}/balls?since=0&limit=500`),
-        apiRequest(`/api/matches/${targetId}/chat?limit=50`),
-        apiRequest(`/api/matches/${targetId}/leaderboard`),
-        apiRequest(`/api/matches/${targetId}/predictions`)
-      ]);
-      setSimMatches(mRes.matches || []);
-      setScorecard(dRes.scorecard);
-      setSummaries(dRes.summaries || []);
-      const fetched = bRes.balls || [];
-      setBalls(fetched);
-      setInitialSince(fetched.length > 0 ? fetched[fetched.length - 1].seq : dRes.scorecard?.lastSeq || 0);
-      setChatMessages(cRes.messages || []);
-      setLeaderboard(lbRes.leaderboard || []);
-      setPredictionData(pRes);
-      cacheMatchSnapshot(targetId, { scorecard: dRes.scorecard, balls: fetched.slice(-60), summaries: dRes.summaries || [], leaderboard: lbRes.leaderboard || [] });
-    } catch (err) {
-      const cached = getCachedMatchSnapshot(targetId);
-      if (cached?.payload) {
-        setScorecard(cached.payload.scorecard);
-        setBalls(cached.payload.balls || []);
-        setSummaries(cached.payload.summaries || []);
-        setLeaderboard(cached.payload.leaderboard || []);
-      } else {
-        setSimError(err.message);
-      }
-    } finally {
-      setSimLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { loadSimMatch(matchId); }, [matchId, loadSimMatch]);
-  useEffect(() => { refreshMatchExtras(matchId); }, [user, matchId, refreshMatchExtras]);
   useEffect(() => {
-    const t = setInterval(() => {
-      apiRequest('/api/matches').then((r) => setSimMatches(r.matches || [])).catch(() => {});
-    }, 10_000);
-    return () => clearInterval(t);
-  }, []);
+    apiRequest(`/api/matches/${chatRoomId}/chat?limit=50`)
+      .then((r) => setChatMessages(r.messages || []))
+      .catch(() => {});
+  }, [chatRoomId]);
 
-  const refreshScorecardDetail = useCallback((targetId) => {
-    apiRequest(`/api/matches/${targetId}`).then((r) => { setScorecard(r.scorecard); setSummaries(r.summaries || []); }).catch(() => {});
-  }, []);
-
-  const socket = useMatchSocket(matchId, initialSince, {
-    onBall: (ball) => {
-      setBalls((prev) => prev.some((b) => b.seq === ball.seq) ? prev : [...prev, ball].sort((a, b) => a.seq - b.seq).slice(-200));
-      if (ball.scorecard) setScorecard((prev) => ({ ...(prev || {}), ...ball.scorecard, lastSeq: ball.seq }));
-      if (ball.isWicket && !ball.replayed) pushAlerts.notifyWicket(ball);
-      if (ball.isLegal && ball.legalBallNum % 6 === 0) refreshMatchExtras(matchId);
-      if (!ball.replayed) refreshScorecardDetail(matchId);
-    },
-    onCommentary: (ev) => {
-      setBalls((prev) => prev.map((b) => b.seq === ev.seq ? { ...b, commentary: ev.commentary, commentarySource: ev.source } : b));
-    },
+  const socket = useMatchSocket(chatRoomId, 0, {
     onChat: (msg) => {
       setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100));
     },
-    onLeaderboard: (lb) => setLeaderboard(lb || []),
-    onPredictionScored: (ev) => { refreshMatchExtras(matchId); showToast(`Over ${ev.over} scored (${ev.actualRuns} runs)!`); },
-    onInningsSummary: (data) => {
-      if (!data) return;
-      setSummaries((prev) => [...prev.filter((s) => !(s.cycle === data.cycle && s.innings === data.innings)), data].sort((a, b) => a.innings - b.innings));
-    },
-    onCycleReset: (ev) => { setScorecard(ev.scorecard); setSummaries([]); refreshMatchExtras(matchId); }
+    onReaction: (ev) => {
+      setIncomingReaction(ev);
+    }
   });
 
-  const liveCount = (worldData?.matches || []).filter((m) => m.state === 'live').length + simMatches.filter((m) => m.status !== 'completed').length;
+  const liveCount = (worldData?.matches || []).filter((m) => m.state === 'live').length;
 
   function openRealMatch(id) {
     setSelectedRealId(id);
-    setActiveKind('real');
-    setLiveSubTab('live');
-    setSection('live');
-  }
-
-  function openSimMatch(id) {
-    setMatchId(id);
-    setActiveKind('sim');
     setLiveSubTab('live');
     setSection('live');
   }
@@ -287,19 +214,18 @@ export default function App() {
     <div className="crex-shell">
       <a href="#main-content" className="skip-link">Skip to live scores</a>
 
-      {/* STICKY HEADER + UNDERLINED SUB-NAVIGATION */}
       <div className="crex-sticky">
         <header className="crex-topbar">
           <button type="button" className="crex-brand" onClick={() => setSection('matches')}>
             <span className="crex-logo-box" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
-                <rect x="6" y="4" width="2.4" height="16" rx="1" fill="#0f172a" />
-                <rect x="10.8" y="4" width="2.4" height="16" rx="1" fill="#0f172a" />
-                <rect x="15.6" y="4" width="2.4" height="16" rx="1" fill="#0f172a" />
-                <rect x="6" y="3.5" width="12" height="2.2" rx="1" fill="#dc2626" />
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                <rect x="6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                <rect x="10.8" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                <rect x="15.6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                <rect x="6" y="3.5" width="12" height="2.2" rx="1" fill="#fbcf58" />
               </svg>
             </span>
-            <span>KRIKBUZZ</span>
+            <span>Krikbuzz</span>
           </button>
 
           <div className="crex-topbar-right">
@@ -358,12 +284,11 @@ export default function App() {
           </div>
         </header>
 
-        {/* CONTEXTUAL UNDERLINED SUB-NAVIGATION BAR */}
         {section === 'matches' && (
           <nav className="crex-subnav" aria-label="Match filters">
             {[
               { id: 'live', label: `Live (${liveCount})` },
-              { id: 'for_you', label: 'For you' },
+              { id: 'for_you', label: 'All' },
               { id: 'upcoming', label: 'Upcoming' },
               { id: 'finished', label: 'Finished' }
             ].map((t) => (
@@ -383,22 +308,14 @@ export default function App() {
           <nav className="crex-subnav" aria-label="Live match views">
             {[
               { id: 'live', label: 'Live' },
-              { id: 'commentary', label: 'Commentary' },
-              { id: 'scorecard', label: 'Scorecard' },
               { id: 'graphs', label: 'Graphs' },
-              { id: 'predict', label: 'Predict' },
-              { id: 'ask', label: 'Ask AI' }
+              { id: 'ask', label: 'Match Q&A' }
             ].map((t) => (
               <button
                 key={t.id}
                 type="button"
                 className={`crex-subtab sky-underline ${liveSubTab === t.id ? 'active' : ''}`}
-                onClick={() => {
-                  if (t.id === 'scorecard' && activeKind === 'real') {
-                    setActiveKind('sim');
-                  }
-                  setLiveSubTab(t.id);
-                }}
+                onClick={() => setLiveSubTab(t.id)}
               >
                 {t.label}
               </button>
@@ -407,35 +324,29 @@ export default function App() {
         )}
       </div>
 
-      {/* MAIN CONTENT */}
       <main id="main-content" className="crex-main">
-        {section === 'series' && (
-          <SeriesView
-            worldData={worldData}
-            simMatches={simMatches}
-            searchQuery={searchQuery}
-            onSelectRealMatch={openRealMatch}
-            onSelectSimMatch={openSimMatch}
-          />
-        )}
-
         {section === 'matches' && (
           <MatchesDirectoryView
             worldData={worldData}
             worldLoading={worldLoading}
-            simMatches={simMatches}
             activeTab={dirTab}
             searchQuery={searchQuery}
             onSelectRealMatch={openRealMatch}
-            onSelectSimMatch={openSimMatch}
             onRefresh={() => fetchWorldMatches(true)}
             pushAlerts={pushAlerts}
           />
         )}
 
+        {section === 'series' && (
+          <SeriesView
+            worldData={worldData}
+            searchQuery={searchQuery}
+            onSelectRealMatch={openRealMatch}
+          />
+        )}
+
         {section === 'live' && (
           <LiveMatchCrexView
-            kind={activeKind}
             subTab={liveSubTab}
             onChangeSubTab={setLiveSubTab}
             realDetail={realDetail}
@@ -443,62 +354,41 @@ export default function App() {
             realError={realError}
             lastPollSec={lastPollSec}
             onRefreshReal={() => fetchRealMatchDetail(selectedRealId, true)}
-            simMatchId={matchId}
-            simScorecard={scorecard}
-            simBalls={balls}
-            simLoading={simLoading}
-            simError={simError}
-            simSummaries={summaries}
-            user={user}
-            predictionData={predictionData}
-            leaderboard={leaderboard}
-            onPredictionSubmitted={() => refreshMatchExtras(matchId)}
-            onRequireAuth={() => setAuthModalOpen(true)}
-          />
-        )}
-
-        {section === 'predict' && (
-          <PredictionsPanel
-            matchId={matchId}
-            user={user}
-            predictionData={predictionData}
-            leaderboard={leaderboard}
-            onPredictionSubmitted={() => refreshMatchExtras(matchId)}
-            onRequireAuth={() => setAuthModalOpen(true)}
           />
         )}
 
         {section === 'ask' && (
           <div className="panel">
             <div className="panel-header">
-              <h3 className="panel-title"><Sparkles size={16} color="var(--purple)" /> Ask the Match AI</h3>
-              <span className="source-badge">Zero Invented Stats</span>
+              <h3 className="panel-title">
+                <MessageCircleQuestion size={16} color="var(--sky)" /> Match Q&A
+              </h3>
+              <span className="source-badge">Live Match Data</span>
             </div>
-            <AskMatchPanel matchId={matchId} />
+            <AskMatchPanel matchId={selectedRealId || chatRoomId} isReal={Boolean(selectedRealId)} />
           </div>
         )}
 
         {section === 'hub' && (
           <LiveHubPanel
-            matchId={matchId}
+            matchId={chatRoomId}
             user={user}
-            socket={socket}
-            pushAlerts={pushAlerts}
-            onAction={() => refreshScorecardDetail(matchId)}
+            messages={chatMessages}
+            onMessageSent={(msg) => setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg])}
             onRequireAuth={() => setAuthModalOpen(true)}
-            onOpenPredict={() => setSection('predict')}
+            socket={socket}
+            incomingReaction={incomingReaction}
+            pushAlerts={pushAlerts}
             onOpenAsk={() => setSection('ask')}
           />
         )}
       </main>
 
-      {/* FLOATING "DISCUSS" PILL */}
       <button type="button" className="discuss-fab" onClick={() => setDiscussOpen(true)} aria-label="Open fan chat discussion">
         <MessageSquare size={17} />
         <span>Discuss</span>
       </button>
 
-      {/* DISCUSS SLIDE-OVER FAN CHAT DRAWER */}
       {discussOpen && (
         <div className="drawer-backdrop" onClick={() => setDiscussOpen(false)}>
           <div className="drawer-sheet" role="dialog" aria-modal="true" aria-label="Fan Chat Discussion" onClick={(e) => e.stopPropagation()}>
@@ -512,7 +402,7 @@ export default function App() {
               </button>
             </div>
             <ChatPanel
-              matchId={matchId}
+              matchId={chatRoomId}
               user={user}
               messages={chatMessages}
               onMessageSent={(msg) => setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg])}
@@ -534,7 +424,7 @@ export default function App() {
             const active =
               section === item.id ||
               (item.id === 'matches' && section === 'live') ||
-              (item.id === 'hub' && (section === 'predict' || section === 'ask'));
+              (item.id === 'hub' && section === 'ask');
             return (
               <button
                 key={item.id}

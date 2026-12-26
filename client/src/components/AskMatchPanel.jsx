@@ -1,47 +1,49 @@
-import React, { useState } from 'react';
-import { Sparkles, Mic, MicOff, Send, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Mic, MicOff, Send, MessageCircleQuestion, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api.js';
 import { useVoiceAsk } from '../useVoiceAsk.js';
 
-const SUGGESTED = [
-  'Who is the top scorer?',
-  'Who took the most wickets?',
+const QUICK_QUESTIONS = [
+  'Who is batting right now?',
   'What is the run rate?',
-  'How many sixes and fours?',
-  'What is the weather tomorrow?'
+  'Who is the top scorer?'
 ];
 
-export default function AskMatchPanel({ matchId }) {
+function getScrollBehavior() {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    return 'auto';
+  }
+  return 'smooth';
+}
+
+export default function AskMatchPanel({ matchId, isReal = false }) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState([]);
   const [error, setError] = useState('');
+  const endRef = useRef(null);
+
+  useEffect(() => {
+    if (!items.length && !loading) return;
+    endRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: 'end' });
+  }, [items.length, loading]);
 
   async function askQuestion(rawQ) {
     const q = String(rawQ || '').trim();
-    if (!q) return;
+    if (!q || !matchId || loading) return;
 
     setLoading(true);
     setError('');
     setQuestion('');
     try {
-      const res = await apiRequest(`/api/matches/${matchId}/ask`, {
-        method: 'POST',
-        body: { question: q }
-      });
+      const endpoint = isReal ? `/api/world-matches/${matchId}/ask` : `/api/matches/${matchId}/ask`;
+      const res = await apiRequest(endpoint, { method: 'POST', body: { question: q } });
       setItems((prev) => [
         ...prev,
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          question: q,
-          answer: res.answer,
-          refused: res.refused,
-          source: res.source,
-          citations: res.citations || []
-        }
+        { id: `${Date.now()}-${Math.random()}`, question: q, answer: res.answer, refused: Boolean(res.refused) }
       ]);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Could not check match data. Try again.');
     } finally {
       setLoading(false);
     }
@@ -52,53 +54,66 @@ export default function AskMatchPanel({ matchId }) {
     askQuestion(transcript);
   });
 
+  const activeError = error || voice.error;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-      <div className="chips-row" aria-label="Suggested match questions">
-        {SUGGESTED.map((s) => (
-          <button key={s} type="button" className="chip" disabled={loading} onClick={() => askQuestion(s)}>
-            {s}
-          </button>
-        ))}
-      </div>
-
-      <div className="messages-scroll" role="log" aria-live="polite" aria-label="Ask the match answers">
-        {items.length === 0 ? (
+      <div className="messages-scroll" role="log" aria-label="Match Q&A answers">
+        {items.length === 0 && !loading ? (
           <div className="state-box" style={{ padding: '24px 12px' }}>
-            <Sparkles size={22} color="var(--purple)" />
-            <span>
-              Ask anything about the stored match data. Grounded strictly in verified ball records — zero invented stats.
+            <MessageCircleQuestion size={22} color="var(--sky)" aria-hidden="true" />
+            <span>Ask about the score, batters, bowlers, run rate, or last ball.</span>
+            <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <ShieldCheck size={13} aria-hidden="true" /> Answers come straight from live match data.
             </span>
-            <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <ShieldCheck size={13} /> Numeric verifier & out-of-scope guardrails active
-            </span>
+            <div className="chips-row" style={{ justifyContent: 'center', padding: '6px 0 0' }}>
+              {QUICK_QUESTIONS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="chip"
+                  onClick={() => askQuestion(prompt)}
+                  disabled={loading || !matchId}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           items.map((item) => (
             <React.Fragment key={item.id}>
               <div className="ask-question">{item.question}</div>
               <div className={`ask-answer ${item.refused ? 'refused' : ''}`}>
+                {item.refused && (
+                  <div
+                    className="ask-meta"
+                    style={{ marginTop: 0, marginBottom: 4, color: 'var(--coral)', fontWeight: 600 }}
+                  >
+                    Outside live match data
+                  </div>
+                )}
                 <div>{item.answer}</div>
-                <div className="ask-meta">
-                  <span>{item.refused ? 'Refused (out of scope)' : 'Grounded answer'}</span>
-                  <span>Source: {item.source}</span>
-                  {item.citations.length > 0 && <span>Data: {item.citations.join(', ')}</span>}
-                </div>
               </div>
             </React.Fragment>
           ))
         )}
         {loading && (
-          <div style={{ fontSize: '0.78rem', color: 'var(--purple)', display: 'flex', alignItems: 'center', gap: 7 }}>
-            <div className="spinner" style={{ width: 15, height: 15, borderWidth: 2 }} />
-            Querying verified match facts...
+          <div
+            role="status"
+            style={{ fontSize: '0.8rem', color: 'var(--sky)', display: 'flex', alignItems: 'center', gap: 7 }}
+          >
+            <div className="spinner" style={{ width: 15, height: 15, borderWidth: 2 }} aria-hidden="true" />
+            <span>Checking live scorecard...</span>
           </div>
         )}
+        <div ref={endRef} />
       </div>
 
-      {(error || voice.error) && (
-        <div className="banner error" style={{ margin: '0 12px 8px' }} role="alert">
-          {error || voice.error}
+      {activeError && (
+        <div id="ask-error" className="banner error" style={{ margin: '0 12px 8px' }} role="alert">
+          <AlertCircle size={15} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span>{activeError}</span>
         </div>
       )}
 
@@ -109,32 +124,35 @@ export default function AskMatchPanel({ matchId }) {
           askQuestion(question);
         }}
       >
-        <label htmlFor="ask-input" className="sr-only">
-          Ask a question about the match
-        </label>
+        <label htmlFor="ask-input" className="sr-only">Ask a question about this match</label>
         {voice.supported && (
           <button
             type="button"
             className={`btn-secondary ${voice.listening ? 'listening' : ''}`}
             onClick={voice.toggleListening}
-            aria-label={voice.listening ? 'Stop voice listening' : 'Ask using voice'}
-            title="Voice Ask the Match"
+            aria-pressed={voice.listening}
+            aria-label={voice.listening ? 'Stop listening' : 'Ask using voice'}
+            title={voice.listening ? 'Stop listening' : 'Ask using voice'}
+            disabled={loading}
           >
-            {voice.listening ? <MicOff size={15} /> : <Mic size={15} />}
+            {voice.listening ? <MicOff size={15} aria-hidden="true" /> : <Mic size={15} aria-hidden="true" />}
           </button>
         )}
         <input
           id="ask-input"
           className="input"
           type="text"
+          maxLength={400}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder={voice.listening ? 'Listening...' : 'Ask the match (e.g. top scorer)...'}
+          placeholder={voice.listening ? 'Listening for your question' : 'Ask about this match'}
+          aria-invalid={Boolean(activeError)}
+          aria-describedby={activeError ? 'ask-error' : undefined}
           disabled={loading}
         />
         <button className="btn-primary" type="submit" disabled={loading || !question.trim()}>
           <Send size={15} aria-hidden="true" />
-          <span className="sr-only">Ask</span>
+          <span className="sr-only">{loading ? 'Checking scorecard' : 'Ask question'}</span>
         </button>
       </form>
     </div>

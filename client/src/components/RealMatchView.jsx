@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw, Send, Sparkles, Radio, Clock, ShieldCheck } from 'lucide-react';
+import { ExternalLink, RefreshCw, Send, MessageCircleQuestion, Radio, Clock, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../api.js';
 
 function getCrestClass(shortCode) {
@@ -68,9 +68,9 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
   if (loading && !detail) {
     return (
       <section className="scorecard-hero">
-        <div className="state-box">
-          <div className="spinner" />
-          <span>Fetching real-time scorecard and ball-by-ball commentary...</span>
+        <div className="state-box" role="status">
+          <div className="spinner" aria-hidden="true" />
+          <span>Loading scorecard and ball-by-ball commentary...</span>
         </div>
       </section>
     );
@@ -80,9 +80,9 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
     return (
       <section className="scorecard-hero">
         <div className="state-box" role="alert">
-          <span style={{ color: 'var(--red-text)' }}>{error}</span>
+          <span style={{ color: 'var(--coral)' }}>{error}</span>
           <button type="button" className="btn-primary" onClick={onRefresh}>
-            Retry Live Feed
+            Retry
           </button>
         </div>
       </section>
@@ -97,7 +97,7 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* Hero Real-Time Scorecard */}
-      <section className="scorecard-hero" aria-label="Real world live scoreboard" aria-live="polite">
+      <section className="scorecard-hero" aria-label="Live match scoreboard">
         <div className="scorecard-top">
           <div>
             <div className="team-label-row">
@@ -109,13 +109,18 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
               <span className="batting-team-name">{detail.title}</span>
               <span className={`live-chip ${detail.state === 'result' ? 'result' : detail.state === 'upcoming' ? 'upcoming' : ''}`}>
                 <span className="dot" aria-hidden="true" />
-                {detail.state === 'live' ? 'REAL LIVE' : detail.state === 'result' ? 'RESULT' : 'SCHEDULED'}
+                {detail.state === 'live' ? 'Live' : detail.state === 'result' ? 'Result' : 'Scheduled'}
               </span>
             </div>
 
             {active ? (
               <>
-                <div className="score-main-line">
+                <div
+                  className="score-main-line"
+                  role="status"
+                  aria-live="polite"
+                  aria-label={`${active.battingShort} ${active.runs} for ${active.wickets} in ${active.overs} overs`}
+                >
                   <span style={{ fontFamily: 'var(--font-display)', fontSize: '1.15rem', fontWeight: 700, color: 'var(--text-muted)' }}>
                     {active.battingShort}
                   </span>
@@ -141,18 +146,21 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
               <div style={{ fontSize: '0.95rem', fontWeight: 700, marginTop: 6 }}>{detail.status}</div>
             )}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: '0.75rem', color: 'var(--text-dim)', marginTop: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 6 }}>
               <span>{detail.venue || detail.seriesName}</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--emerald-bright)', fontWeight: 700 }}>
-                <Clock size={12} /> Auto-updates every 8s ({lastPollSec}s ago)
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--sky-bright)', fontWeight: 600 }}>
+                <Clock size={12} aria-hidden="true" />
+                <span>Updates every 8s ({lastPollSec}s ago)</span>
               </span>
               <a
                 href={detail.cricinfoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: 'var(--blue-text)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3, textDecoration: 'none' }}
+                style={{ color: 'var(--sky-bright)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
               >
-                ESPNcricinfo <ExternalLink size={11} />
+                ESPNcricinfo
+                <ExternalLink size={12} aria-hidden="true" />
+                <span className="sr-only">(opens in new tab)</span>
               </a>
             </div>
           </div>
@@ -183,12 +191,12 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
             <button
               type="button"
               className="btn-secondary"
-              style={{ height: 'auto', minHeight: 50 }}
+              style={{ height: 'auto', minHeight: 50, cursor: 'pointer' }}
               onClick={onRefresh}
               disabled={loading}
               aria-label="Refresh live match now"
             >
-              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
+              <RefreshCw size={14} className={loading ? 'spin-icon' : ''} aria-hidden="true" />
               Sync
             </button>
           </div>
@@ -198,8 +206,8 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
         <div
           className="chase-banner"
           style={{
-            background: detail.state === 'result' ? 'var(--blue-bg)' : 'var(--emerald-bg)',
-            color: detail.state === 'result' ? 'var(--blue-text)' : 'var(--emerald-bright)'
+            background: detail.state === 'result' ? 'var(--note-bg)' : 'var(--emerald-bg)',
+            color: detail.state === 'result' ? 'var(--cream)' : 'var(--sky-bright)'
           }}
         >
           {detail.status}
@@ -210,15 +218,27 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
           <div className="players-strip">
             <div className="mini-stat-list">
               {detail.batters.length === 0 ? (
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>Batters updating...</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Waiting for batter details.</span>
               ) : (
                 detail.batters.map((b) => (
                   <div key={b.id} className="mini-player">
                     <span className="mini-player-name">
-                      {b.name} {b.isStriker && <span className="strike-star">*</span>}
+                      {b.name}
+                      {b.isStriker && (
+                        <>
+                          {' '}
+                          <span className="strike-star" aria-hidden="true">*</span>
+                          <span className="sr-only"> (on strike)</span>
+                        </>
+                      )}
                     </span>
-                    <span className="mini-player-val tabular">
-                      <strong>{b.runs}</strong> ({b.balls}) · {b.fours}×4 {b.sixes}×6
+                    <span className="mini-player-val tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span>
+                        <strong>{b.runs}</strong> ({b.balls})
+                      </span>
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {b.fours}×4 {b.sixes}×6
+                      </span>
                     </span>
                   </div>
                 ))
@@ -227,15 +247,18 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
 
             <div className="mini-stat-list">
               {detail.bowlers.length === 0 ? (
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>Bowlers updating...</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Waiting for bowler details.</span>
               ) : (
                 detail.bowlers.map((bw) => (
                   <div key={bw.id} className="mini-player">
-                    <span className="mini-player-name" style={{ color: bw.isCurrent ? 'var(--text)' : 'var(--text-muted)' }}>
-                      <span style={{ fontSize: '0.64rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                    <span
+                      className="mini-player-name"
+                      style={{ color: bw.isCurrent ? 'var(--text)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                    >
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                         {bw.isCurrent ? 'Bowl' : 'Prev'}
                       </span>
-                      {bw.name}
+                      <span>{bw.name}</span>
                     </span>
                     <span className="mini-player-val tabular">
                       <strong>{bw.wickets}/{bw.runs}</strong> ({bw.overs})
@@ -248,7 +271,7 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
             <div className="over-strip">
               <span className="over-strip-label">Recent</span>
               {(active.currentOverBalls || []).length === 0 ? (
-                <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>No balls yet</span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>No deliveries in this over yet.</span>
               ) : (
                 active.currentOverBalls.map((b, idx) => (
                   <span key={`${b.over}-${b.ballNum}-${idx}`} className={realBallChipClass(b)}>
@@ -261,23 +284,23 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
         )}
       </section>
 
-      {/* Two-column Live Commentary + Live Ask AI */}
+      {/* Two-column Live Commentary + Match Q&A */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 14, alignItems: 'start' }}>
         {/* Live Ball-by-Ball Commentary */}
-        <section className="panel" aria-label="Live ball by ball commentary">
+        <section className="panel" aria-label="Live ball-by-ball commentary">
           <div className="panel-header">
             <h3 className="panel-title">
-              <Radio size={15} color="var(--red)" />
-              Live Ball-by-Ball Commentary
+              <Radio size={15} color="var(--coral)" aria-hidden="true" />
+              Live commentary
             </h3>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)', fontWeight: 700 }}>
-              {detail.commentary.length} balls
+            <span className="tabular" style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              {detail.commentary.length} {detail.commentary.length === 1 ? 'ball' : 'balls'}
             </span>
           </div>
 
-          <div className="feed-list">
+          <div className="feed-list" role="log" aria-live="polite" aria-label="Live ball-by-ball commentary">
             {detail.commentary.length === 0 ? (
-              <div className="state-box">No ball-by-ball commentary yet for this match.</div>
+              <div className="state-box">No commentary published yet for this match.</div>
             ) : (
               detail.commentary.map((c) => {
                 const rowClass = c.isWicket ? 'wicket-row' : c.isSix ? 'six-row' : c.isFour ? 'boundary-row' : '';
@@ -289,22 +312,28 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
                   ? 'ball-chip four'
                   : 'ball-chip';
                 const shortEvent = c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : c.event?.replace(/\s*runs?|\s*run/i, '').slice(0, 3) || '•';
+                const ballAria = c.isWicket ? 'Wicket' : c.isSix ? 'Six' : c.isFour ? 'Four' : c.event || 'Dot ball';
 
                 return (
                   <article key={c.id} className={`feed-item ${rowClass}`}>
                     <div className="feed-left">
-                      <span className={chipClass}>{shortEvent}</span>
+                      <span className={chipClass} aria-label={ballAria}>{shortEvent}</span>
                       <span className="feed-over tabular">{c.oversActual}</span>
                     </div>
                     <div className="feed-content">
-                      <div className="feed-desc">
-                        {c.players} — <strong>{c.event}</strong>
-                        {c.speedKph ? <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)', marginLeft: 6 }}>{c.speedKph} kph</span> : null}
+                      <div className="feed-desc" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6 }}>
+                        <span>{c.players}</span>
+                        <strong>{c.event}</strong>
+                        {c.speedKph ? (
+                          <span className="tabular" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                            {c.speedKph} kph
+                          </span>
+                        ) : null}
                       </div>
                       {c.dismissal && (
-                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--red-text)' }}>{c.dismissal}</div>
+                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--coral)' }}>{c.dismissal}</div>
                       )}
-                      {c.text && <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.42 }}>{c.text}</div>}
+                      {c.text && <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>{c.text}</div>}
                     </div>
                   </article>
                 );
@@ -313,15 +342,15 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
           </div>
         </section>
 
-        {/* Live Match Grounded Ask AI */}
-        <section className="panel" aria-label="Ask the live match">
+        {/* Match Q&A */}
+        <section className="panel" aria-label="Match Q&A">
           <div className="panel-header">
             <h3 className="panel-title">
-              <Sparkles size={15} color="var(--purple)" />
-              Ask This Live Match
+              <MessageCircleQuestion size={16} color="var(--sky)" aria-hidden="true" />
+              Match Q&A
             </h3>
-            <span style={{ fontSize: '0.67rem', color: 'var(--emerald-bright)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-              <ShieldCheck size={12} /> Live Data Only
+            <span style={{ fontSize: '0.72rem', color: 'var(--sky-bright)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <ShieldCheck size={13} aria-hidden="true" /> Live data only
             </span>
           </div>
 
@@ -333,11 +362,11 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
             ))}
           </div>
 
-          <div className="messages-scroll">
+          <div className="messages-scroll" aria-live="polite">
             {qaItems.length === 0 ? (
               <div className="state-box">
-                <Sparkles size={20} color="var(--purple)" />
-                <span>Ask about live batters, bowlers, run rate, target, or latest delivery from this real match.</span>
+                <MessageCircleQuestion size={20} color="var(--sky)" aria-hidden="true" />
+                <span>Ask about the score, batters, bowlers, run rate, target, or latest ball.</span>
               </div>
             ) : (
               qaItems.map((it) => (
@@ -347,7 +376,11 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
                 </React.Fragment>
               ))
             )}
-            {asking && <div style={{ fontSize: '0.78rem', color: 'var(--purple)' }}>Checking live match scorecard...</div>}
+            {asking && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--sky)' }} role="status">
+                Checking live scorecard...
+              </div>
+            )}
           </div>
 
           <form
@@ -362,11 +395,17 @@ export default function RealMatchView({ detail, loading, error, onRefresh, lastP
               type="text"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask about this live match..."
+              placeholder="Ask about this match..."
+              aria-label="Ask a question about this match"
               disabled={asking}
             />
-            <button className="btn-primary" type="submit" disabled={asking || !question.trim()}>
-              <Send size={15} />
+            <button
+              className="btn-primary"
+              type="submit"
+              disabled={asking || !question.trim()}
+              aria-label="Send question"
+            >
+              <Send size={15} aria-hidden="true" />
             </button>
           </form>
         </section>

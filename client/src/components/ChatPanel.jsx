@@ -2,24 +2,65 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Send, ShieldAlert, MessageSquare } from 'lucide-react';
 import { apiRequest } from '../api.js';
 
-const QUICK_REACTIONS = ['What a shot!', 'BOOM! SIX!', 'Big wicket coming!', 'Go India!'];
+function formatChatError(err) {
+  if (err?.status === 429) {
+    const waitSec = err.data?.retryAfterSec || 5;
+    return {
+      kind: 'rate_limit',
+      waitSec,
+      message: `Too many messages at once. Wait ${waitSec}s to post again.`
+    };
+  }
+  if (err?.status === 422) {
+    const raw = String(err.message || '')
+      .replace(/blocked by ai moderation\.?/i, 'held by our respectful chat filter.')
+      .replace(/\bai moderation\b/i, 'our respectful chat filter')
+      .trim();
+    const message = raw
+      ? /community guidelines|respectful chat filter/i.test(raw)
+        ? raw
+        : `${raw} Please follow our community guidelines.`
+      : 'That message was held by our respectful chat filter. Rephrase and try again.';
+    return { kind: 'moderation', waitSec: 0, message };
+  }
+  return {
+    kind: 'general',
+    waitSec: 0,
+    message: err?.message || 'Could not send message. Try again.'
+  };
+}
+
+function getScrollBehavior() {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    return 'auto';
+  }
+  return 'smooth';
+}
 
 export default function ChatPanel({ matchId, user, messages, onMessageSent, onRequireAuth }) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState('');
   const [cooldown, setCooldown] = useState(0);
   const endRef = useRef(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    if (!messages?.length) return;
+    endRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: 'end' });
   }, [messages?.length]);
 
   useEffect(() => {
-    if (cooldown <= 0) return undefined;
+    if (cooldown <= 0) {
+      if (errorKind === 'rate_limit') {
+        setError('');
+        setErrorKind('');
+      }
+      return undefined;
+    }
     const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearTimeout(t);
-  }, [cooldown]);
+  }, [cooldown, errorKind]);
 
   async function sendMessage(rawText) {
     const content = rawText.trim();
@@ -31,6 +72,7 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
 
     setSending(true);
     setError('');
+    setErrorKind('');
     try {
       const res = await apiRequest(`/api/matches/${matchId}/chat`, {
         method: 'POST',
@@ -39,37 +81,31 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
       setText('');
       onMessageSent?.(res.message);
     } catch (err) {
-      if (err.status === 429) {
-        const retry = err.data?.retryAfterSec || 5;
-        setCooldown(retry);
+      const formatted = formatChatError(err);
+      if (formatted.waitSec > 0) {
+        setCooldown(formatted.waitSec);
       }
-      setError(err.message);
+      setErrorKind(formatted.kind);
+      setError(formatted.message);
     } finally {
       setSending(false);
     }
   }
 
+  const displayedError = errorKind === 'rate_limit' && cooldown > 0
+    ? `Too many messages at once. Wait ${cooldown}s to post again.`
+    : error;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-      <div className="chips-row" aria-label="Quick chat reactions">
-        {QUICK_REACTIONS.map((r) => (
-          <button
-            key={r}
-            type="button"
-            className="chip"
-            disabled={sending || cooldown > 0}
-            onClick={() => sendMessage(r)}
-          >
-            {r}
-          </button>
-        ))}
-      </div>
-
-      <div className="messages-scroll" role="log" aria-live="polite" aria-label="Fan chat messages">
+      <div className="messages-scroll" role="log" aria-label="Fan chat messages">
         {!messages || messages.length === 0 ? (
           <div className="state-box" style={{ padding: '24px 12px' }}>
-            <MessageSquare size={20} color="var(--text-dim)" />
-            <span>No fan chat yet. Say hello to the stadium!</span>
+            <MessageSquare size={20} color="var(--text-dim)" aria-hidden="true" />
+            <span>No messages yet. Say hello or talk about the last over.</span>
+            <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>
+              Chat follows our community guidelines.
+            </span>
           </div>
         ) : (
           messages.map((m) => (
@@ -77,9 +113,15 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
               <div className="chat-author">
                 <strong>
                   {m.userName}
-                  {m.userRole === 'admin' ? ' · Admin' : ''}
+                  {m.userRole === 'admin' && (
+                    <span style={{ marginLeft: 6, fontSize: '0.66rem', fontWeight: 600, color: 'var(--cream)' }}>
+                      Admin
+                    </span>
+                  )}
                 </strong>
-                <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                <span className="tabular">
+                  {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
               </div>
               <div>{m.text}</div>
             </div>
@@ -88,10 +130,10 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
         <div ref={endRef} />
       </div>
 
-      {error && (
-        <div className="banner error" style={{ margin: '0 12px 8px' }} role="alert">
-          <ShieldAlert size={15} style={{ flexShrink: 0 }} />
-          <span>{error}</span>
+      {displayedError && (
+        <div id="chat-error" className="banner error" style={{ margin: '0 12px 8px' }} role="alert">
+          <ShieldAlert size={15} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span>{displayedError}</span>
         </div>
       )}
 
@@ -102,9 +144,7 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
           sendMessage(text);
         }}
       >
-        <label htmlFor="chat-input" className="sr-only">
-          Send a chat message
-        </label>
+        <label htmlFor="chat-input" className="sr-only">Write a chat message</label>
         <input
           id="chat-input"
           className="input"
@@ -114,16 +154,22 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
           onChange={(e) => setText(e.target.value)}
           placeholder={
             !user
-              ? 'Sign in to join fan chat...'
+              ? 'Sign in to join chat'
               : cooldown > 0
-              ? `Slow down... wait ${cooldown}s`
-              : 'Cheer your team (AI moderated)...'
+              ? `Wait ${cooldown}s to post again`
+              : 'Write a message'
           }
+          aria-invalid={Boolean(displayedError)}
+          aria-describedby={displayedError ? 'chat-error' : undefined}
           disabled={sending || cooldown > 0}
         />
-        <button className="btn-primary" type="submit" disabled={sending || cooldown > 0 || (Boolean(user) && !text.trim())}>
+        <button
+          className="btn-primary"
+          type="submit"
+          disabled={sending || cooldown > 0 || (Boolean(user) && !text.trim())}
+        >
           <Send size={15} aria-hidden="true" />
-          <span className="sr-only">Send</span>
+          <span className="sr-only">{sending ? 'Sending message' : 'Send message'}</span>
         </button>
       </form>
     </div>

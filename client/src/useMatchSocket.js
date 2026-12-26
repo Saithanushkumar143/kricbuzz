@@ -102,6 +102,10 @@ export function useMatchSocket(matchId, initialSince, handlers) {
             h?.onChat?.(msg.message);
             break;
 
+          case 'reaction':
+            h?.onReaction?.(msg);
+            break;
+
           case 'leaderboard':
             h?.onLeaderboard?.(msg.leaderboard);
             break;

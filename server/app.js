@@ -334,6 +334,30 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
   }));
 
   // --- Fan Chat (Required contract + M5) ---
+  const ALLOWED_REACTIONS = ['🔥', '🏏', '💯', '🎉', '😮', '👏', '❤️', '🙌'];
+  const reactionRateLimiter = new SlidingWindowRateLimiter(15, 5_000);
+
+  app.post('/api/matches/:id/reaction', (req, res) => {
+    const emoji = String(req.body?.emoji || '').trim();
+    if (!ALLOWED_REACTIONS.includes(emoji)) {
+      return res.status(400).json({ error: 'Unsupported reaction emoji' });
+    }
+    const clientKey = `${req.ip || 'anon'}:${req.params.id}`;
+    const check = reactionRateLimiter.check(clientKey);
+    if (!check.allowed) {
+      return res.status(429).json({ error: 'Slow down reactions' });
+    }
+    const event = {
+      type: 'reaction',
+      matchId: req.params.id,
+      emoji,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now()
+    };
+    wsHub?.broadcast?.(req.params.id, event);
+    return res.status(201).json({ status: 'ok', reaction: event });
+  });
+
   app.get('/api/matches/:id/chat', asyncHandler(async (req, res) => {
     const match = await db.getMatch(req.params.id);
     if (!match) return res.status(404).json({ error: 'Match not found' });

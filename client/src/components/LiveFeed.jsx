@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Radio } from 'lucide-react';
+import { Radio } from 'lucide-react';
 
 function getBallBadge(ball) {
   if (ball.isWicket) return { label: 'W', cls: 'ball-chip wicket', row: 'wicket-row' };
@@ -13,9 +13,9 @@ function getBallBadge(ball) {
 export default function LiveFeed({ balls, loading, error }) {
   if (loading) {
     return (
-      <div className="state-box">
+      <div className="state-box" role="status">
         <div className="spinner" aria-hidden="true" />
-        <span>Syncing ball-by-ball feed...</span>
+        <span>Loading deliveries...</span>
       </div>
     );
   }
@@ -23,16 +23,16 @@ export default function LiveFeed({ balls, loading, error }) {
   if (error) {
     return (
       <div className="state-box" role="alert">
-        <span style={{ color: '#fca5a5' }}>{error}</span>
+        <span style={{ color: 'var(--coral)' }}>{error}</span>
       </div>
     );
   }
 
   if (!balls || balls.length === 0) {
     return (
-      <div className="state-box">
-        <Radio size={22} color="var(--text-dim)" />
-        <span>No deliveries recorded yet. Waiting for the first ball...</span>
+      <div className="state-box" role="status">
+        <Radio size={22} color="var(--text-muted)" aria-hidden="true" />
+        <span>No deliveries yet. New balls appear here once play starts.</span>
       </div>
     );
   }
@@ -41,19 +41,27 @@ export default function LiveFeed({ balls, loading, error }) {
   const ordered = [...balls].sort((a, b) => b.seq - a.seq);
 
   return (
-    <div className="feed-list" role="log" aria-live="polite" aria-label="Ball by ball commentary feed">
+    <div className="feed-list" role="log" aria-live="polite" aria-label="Ball-by-ball commentary feed">
       {ordered.map((ball, idx) => {
         const badge = getBallBadge(ball);
         const prev = ordered[idx - 1];
         const showOverHeader =
           idx === 0 || prev.over !== ball.over || prev.innings !== ball.innings || prev.cycle !== ball.cycle;
+        const badgeAriaLabel = ball.isWicket
+          ? 'Wicket'
+          : ball.extraType === 'wide'
+          ? `Wide, ${ball.runsTotal} ${ball.runsTotal === 1 ? 'run' : 'runs'}`
+          : ball.extraType === 'noball'
+          ? `No ball, ${ball.runsTotal} ${ball.runsTotal === 1 ? 'run' : 'runs'}`
+          : `${ball.runsTotal} ${ball.runsTotal === 1 ? 'run' : 'runs'}`;
 
         return (
           <React.Fragment key={ball.seq}>
             {showOverHeader && (
               <div className="over-divider tabular">
-                <span>
-                  Innings {ball.innings} · Over {ball.over}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  <span>Innings {ball.innings}</span>
+                  <span>Over {ball.over}</span>
                 </span>
                 <span>
                   {ball.scoreRuns}/{ball.scoreWickets} ({ball.oversDisplay})
@@ -62,30 +70,22 @@ export default function LiveFeed({ balls, loading, error }) {
             )}
             <article className={`feed-item ${badge.row}`}>
               <div className="feed-left">
-                <span className={badge.cls} aria-label={ball.isWicket ? 'Wicket' : `${ball.runsTotal} runs`}>
+                <span className={badge.cls} aria-label={badgeAriaLabel}>
                   {badge.label}
                 </span>
                 <span className="feed-over tabular">{ball.oversDisplay}</span>
               </div>
               <div className="feed-content">
                 <div className="feed-desc">{ball.description}</div>
-                {ball.commentary ? (
-                  <div className="ai-commentary">
-                    <Sparkles size={13} style={{ flexShrink: 0, marginTop: 2, color: 'var(--purple)' }} aria-hidden="true" />
+                {ball.commentary && (
+                  <div className="commentary-note">
                     <span>{ball.commentary}</span>
-                  </div>
-                ) : (
-                  <div className="feed-meta">
-                    <span style={{ color: 'var(--purple)' }}>Generating AI commentary...</span>
                   </div>
                 )}
                 <div className="feed-meta tabular">
                   <span>Seq #{ball.seq}</span>
                   <span>Score {ball.scoreRuns}/{ball.scoreWickets}</span>
                   <span>RR {Number(ball.runRate || 0).toFixed(2)}</span>
-                  {ball.commentarySource && ball.commentarySource !== 'grounded' && (
-                    <span style={{ color: 'var(--purple)' }}>AI: {ball.commentarySource}</span>
-                  )}
                 </div>
               </div>
             </article>

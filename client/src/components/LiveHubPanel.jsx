@@ -1,212 +1,321 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, Bell, CheckCircle2, Cpu, Database, Gauge, Mic, Shield, Sparkles, Target, Wifi, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, BellOff, MessageCircleQuestion, MessageSquare, Send, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../api.js';
-import AdminPanel from './AdminPanel.jsx';
 
-const TELECAST_PIPELINE = [
-  { step: '1. Ground Scorer Input', detail: 'In-stadium scorer logs ball event directly (~1–2s), bypassing TV video encoding.' },
-  { step: '2. Conditional ETag Polling', detail: 'Single shared server poller sends If-None-Match / If-Modified-Since (304 = ~0 bytes).' },
-  { step: '3. Delta Fingerprint Check', detail: 'Detects run, wicket, over, or commentary change — computes tiny delta payload only.' },
-  { step: '4. Pre-Serialized WS Fan-Out', detail: 'One JSON.stringify() pushed over persistent WebSockets (/ws & SSE) in <15ms.' },
-  { step: '5. TV Telecast Comparison', detail: 'Satellite/OTT video streams lag 15–45s behind due to transcoding & HLS segment buffers.' }
+const REACTIONS = [
+  { emoji: '🔥', label: 'Fire' },
+  { emoji: '🏏', label: 'Cricket bat' },
+  { emoji: '💯', label: 'Hundred' },
+  { emoji: '🎉', label: 'Celebrate' },
+  { emoji: '😮', label: 'Whoa' },
+  { emoji: '👏', label: 'Applause' },
+  { emoji: '❤️', label: 'Love' },
+  { emoji: '🙌', label: 'Hands up' }
 ];
 
-const CHECKLIST = [
-  { area: 'Auth & Roles', detail: 'scrypt hashing, HMAC-SHA256 JWT, server-enforced admin role', pts: '10' },
-  { area: 'Live Feed & Data Model', detail: 'Sequenced balls in Postgres/SQLite, legal-only overs, CRR/RRR', pts: '12' },
-  { area: 'Realtime & Replay', detail: '50-client WS fan-out (<20ms avg), replay-before-live buffer', pts: '20' },
-  { area: 'Predictions & Leaderboard', detail: 'Locks on over start, no duplicates, 10/3/0 scoring', pts: '15' },
-  { area: 'Fan Chat', detail: 'Realtime broadcast, 5/10s rate limit (429), AI moderation (422)', pts: '10' },
-  { area: 'AI Features', detail: 'Non-blocking commentary, grounded Ask AI, numeric verifier', pts: '18' },
-  { area: 'Engineering & UX', detail: 'Unit/contract/load tests, Docker Redis G1, G2 summaries', pts: '15' },
-  { area: 'Bonus', detail: 'PWA offline scorecard, Wicket notifications, Voice Ask AI', pts: '+30' }
-];
+const CONNECTION_LABELS = {
+  live: { text: 'Live Hub', statusText: 'Live', dotColor: 'var(--coral)', pulse: true },
+  replaying: { text: 'Live Hub', statusText: 'Syncing', dotColor: 'var(--amber)', pulse: false },
+  reconnecting: { text: 'Live Hub', statusText: 'Reconnecting', dotColor: 'var(--amber)', pulse: false },
+  offline: { text: 'Live Hub', statusText: 'Offline', dotColor: 'var(--text-dim)', pulse: false },
+  connecting: { text: 'Live Hub', statusText: 'Connecting', dotColor: 'var(--text-dim)', pulse: false }
+};
+
+function formatChatError(err) {
+  if (err?.status === 429) {
+    const waitSec = err.data?.retryAfterSec || 5;
+    return {
+      kind: 'rate_limit',
+      waitSec,
+      message: `Too many messages at once. Wait ${waitSec}s to post again.`
+    };
+  }
+  if (err?.status === 422) {
+    const raw = String(err.message || '')
+      .replace(/blocked by ai moderation\.?/i, 'held by our respectful chat filter.')
+      .replace(/\bai moderation\b/i, 'our respectful chat filter')
+      .trim();
+    const message = raw
+      ? /community guidelines|respectful chat filter/i.test(raw)
+        ? raw
+        : `${raw} Please follow our community guidelines.`
+      : 'That message was held by our respectful chat filter. Rephrase and try again.';
+    return { kind: 'moderation', waitSec: 0, message };
+  }
+  return {
+    kind: 'general',
+    waitSec: 0,
+    message: err?.message || 'Could not post comment. Try again.'
+  };
+}
+
+function getScrollBehavior() {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    return 'auto';
+  }
+  return 'smooth';
+}
 
 export default function LiveHubPanel({
   matchId,
   user,
-  socket,
-  pushAlerts,
-  onAction,
+  messages,
+  onMessageSent,
   onRequireAuth,
-  onOpenPredict,
+  socket,
+  incomingReaction,
+  pushAlerts,
   onOpenAsk
 }) {
-  const [health, setHealth] = useState(null);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [bubbles, setBubbles] = useState([]);
+  const [counts, setCounts] = useState({});
+  const endRef = useRef(null);
+  const lastHandledReactionId = useRef('');
 
-  useEffect(() => {
-    let alive = true;
-    const load = () => {
-      apiRequest('/api/health')
-        .then((d) => { if (alive) setHealth(d); })
-        .catch(() => {});
-    };
-    load();
-    const t = setInterval(load, 4000);
-    return () => { alive = false; clearInterval(t); };
+  const connection = CONNECTION_LABELS[socket?.status] || CONNECTION_LABELS.connecting;
+  const commentCount = messages?.length || 0;
+
+  const spawnBubble = useCallback((emoji, isRemote = false) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const rightPct = isRemote ? 8 + Math.random() * 52 : 6 + Math.random() * 34;
+    const driftA = `${Math.round((Math.random() - 0.5) * 34)}px`;
+    const driftB = `${Math.round((Math.random() - 0.5) * 44)}px`;
+    const dur = `${(2.0 + Math.random() * 0.75).toFixed(2)}s`;
+
+    setBubbles((prev) => [...prev.slice(-28), { id, emoji, rightPct, driftA, driftB, dur }]);
+    setCounts((prev) => ({ ...prev, [emoji]: (prev[emoji] || 0) + 1 }));
+
+    window.setTimeout(() => {
+      setBubbles((prev) => prev.filter((b) => b.id !== id));
+    }, 2800);
   }, []);
 
-  const pipe = health?.livePipeline || {};
-  const fm = pipe.feedMetrics || {};
-  const voiceSupported = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-  const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+  useEffect(() => {
+    if (!incomingReaction?.id || incomingReaction.id === lastHandledReactionId.current) return;
+    lastHandledReactionId.current = incomingReaction.id;
+    spawnBubble(incomingReaction.emoji, true);
+  }, [incomingReaction, spawnBubble]);
+
+  useEffect(() => {
+    if (!messages?.length) return;
+    endRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: 'end' });
+  }, [messages?.length]);
+
+  useEffect(() => {
+    if (cooldown <= 0) {
+      if (errorKind === 'rate_limit') {
+        setError('');
+        setErrorKind('');
+      }
+      return undefined;
+    }
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown, errorKind]);
+
+  function handleReact(emoji) {
+    spawnBubble(emoji, false);
+    apiRequest(`/api/matches/${matchId}/reaction`, {
+      method: 'POST',
+      body: { emoji }
+    }).catch(() => {});
+  }
+
+  async function handleSend(e) {
+    e.preventDefault();
+    const content = text.trim();
+    if (!content) return;
+    if (!user) {
+      onRequireAuth?.();
+      return;
+    }
+
+    setSending(true);
+    setError('');
+    setErrorKind('');
+    try {
+      const res = await apiRequest(`/api/matches/${matchId}/chat`, {
+        method: 'POST',
+        body: { text: content }
+      });
+      setText('');
+      onMessageSent?.(res.message);
+    } catch (err) {
+      const formatted = formatChatError(err);
+      if (formatted.waitSec > 0) {
+        setCooldown(formatted.waitSec);
+      }
+      setErrorKind(formatted.kind);
+      setError(formatted.message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const displayedError = errorKind === 'rate_limit' && cooldown > 0
+    ? `Too many messages at once. Wait ${cooldown}s to post again.`
+    : error;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 15 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-        <div>
-          <h2 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.2rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Gauge size={20} color="var(--sky)" />
-            Live Hub & Speed Pipeline
-          </h2>
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 2 }}>
-            Fast delta push architecture, quick feature launchers, admin deck, and database status.
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn-secondary" onClick={onOpenPredict}>
-            <Target size={14} /> Predictions
-          </button>
-          <button type="button" className="btn-primary" onClick={onOpenAsk}>
-            <Sparkles size={14} /> Ask AI
-          </button>
-        </div>
-      </div>
-
-      {/* Live Telemetry KPIs */}
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-card-top">
-            <span>WS Clients</span>
-            <Wifi size={13} color="var(--sky)" />
-          </div>
-          <div className="kpi-card-val tabular">{health?.ws?.totalConnections ?? '—'}</div>
-          <div className="kpi-card-sub">State: {socket.status.toUpperCase()}</div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-card-top">
-            <span>Fan-Out Latency</span>
-            <Activity size={13} color="var(--cream)" />
-          </div>
-          <div className="kpi-card-val tabular">
-            {socket.lastLatencyMs !== null ? `${socket.lastLatencyMs}ms` : '< 20ms'}
-          </div>
-          <div className="kpi-card-sub">SLA: &lt; 1,000ms (50+ clients)</div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-card-top">
-            <span>304 Cache Hits</span>
-            <Zap size={13} color="var(--sky)" />
-          </div>
-          <div className="kpi-card-val tabular">{fm.hits304 ?? 0} / {fm.polls ?? 0}</div>
-          <div className="kpi-card-sub">Avg upstream: {fm.avgFetchMs ?? 0}ms</div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-card-top">
-            <span>Database & AI</span>
-            <Database size={13} color="var(--purple)" />
-          </div>
-          <div className="kpi-card-val" style={{ fontSize: '1.15rem', textTransform: 'uppercase' }}>
-            {health?.db || 'sqlite'} · {health?.aiProvider || 'grounded'}
-          </div>
-          <div className="kpi-card-sub">
-            Pub/Sub: {health?.pubsubMode || 'memory'} · Pushes: {pipe.pushes ?? 0}
-          </div>
-        </div>
-      </div>
-
-      {/* Why Scores Beat TV Telecast */}
-      <section className="panel">
-        <div className="panel-header">
-          <h3 className="panel-title">
-            <Zap size={16} color="var(--cream)" />
-            How Scores Update Faster Than TV Telecast
-          </h3>
+    <section className="hub-shell" aria-label="Live Hub comments and reactions">
+      <div className="hub-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+          <span
+            className="crex-live-text"
+            role="status"
+            style={{ color: connection.pulse ? 'var(--coral)' : 'var(--text-soft)' }}
+          >
+            <span
+              className="crex-live-dot"
+              aria-hidden="true"
+              style={{
+                background: connection.dotColor,
+                animation: connection.pulse ? undefined : 'none'
+              }}
+            />
+            {connection.text}
+            {socket?.status && socket.status !== 'live' && (
+              <span style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                {connection.statusText}
+              </span>
+            )}
+          </span>
           <span className="source-badge tabular">
-            Poll: {pipe.intervalMs || 2500}ms · {pipe.watchedMatchIds?.length || 0} live rooms
+            {commentCount} {commentCount === 1 ? 'comment' : 'comments'}
           </span>
         </div>
-        <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {TELECAST_PIPELINE.map((item) => (
-            <div key={item.step} className="rubric-row" style={{ alignItems: 'flex-start' }}>
-              <div>
-                <div style={{ fontWeight: 700, color: 'var(--text)' }}>{item.step}</div>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 2 }}>{item.detail}</div>
-              </div>
-              <span style={{ fontSize: '0.68rem', color: 'var(--sky-bright)', fontWeight: 700, whiteSpace: 'nowrap' }}>ACTIVE</span>
-            </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {pushAlerts?.supported && (
+            <button
+              type="button"
+              className={`crex-icon-btn ${pushAlerts.enabled ? 'active' : ''}`}
+              onClick={() => pushAlerts.toggle()}
+              aria-pressed={Boolean(pushAlerts.enabled)}
+              aria-label={pushAlerts.enabled ? 'Turn off wicket alerts' : 'Turn on wicket alerts'}
+              title={pushAlerts.enabled ? 'Turn off wicket alerts' : 'Turn on wicket alerts'}
+            >
+              {pushAlerts.enabled ? <Bell size={14} aria-hidden="true" /> : <BellOff size={14} aria-hidden="true" />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ minHeight: 36, fontSize: '0.78rem', padding: '0 12px' }}
+            onClick={onOpenAsk}
+          >
+            <MessageCircleQuestion size={14} aria-hidden="true" /> Match Q&A
+          </button>
+        </div>
+      </div>
+
+      <div className="hub-stage">
+        <div className="hub-bubbles-layer" aria-hidden="true">
+          {bubbles.map((b) => (
+            <span
+              key={b.id}
+              className="hub-bubble"
+              style={{
+                right: `${b.rightPct}%`,
+                '--drift-a': b.driftA,
+                '--drift-b': b.driftB,
+                '--dur': b.dur
+              }}
+            >
+              {b.emoji}
+            </span>
           ))}
         </div>
-      </section>
 
-      <div className="split-grid-equal">
-        <section className="panel">
-          <div className="panel-header">
-            <h3 className="panel-title"><Shield size={15} color="var(--sky)" /> Admin Simulation Deck</h3>
-            <span className={`live-chip ${user?.role === 'admin' ? '' : 'upcoming'}`}>
-              {user?.role === 'admin' ? 'ADMIN' : 'LOCKED'}
-            </span>
-          </div>
-
-          {user?.role === 'admin' ? (
-            <AdminPanel matchId={matchId} user={user} onAction={onAction} />
+        <div className="hub-comments-scroll" role="log" aria-label="Live comments">
+          {!messages || messages.length === 0 ? (
+            <div className="state-box" style={{ margin: 'auto' }}>
+              <MessageSquare size={22} color="var(--text-dim)" aria-hidden="true" />
+              <span>No comments yet. Say hello or tap a reaction below.</span>
+            </div>
           ) : (
-            <div className="panel-body">
-              <div className="banner info" style={{ marginBottom: 10 }}>
-                <Shield size={15} />
-                <span><code>POST /api/matches/{matchId}/simulate</code> requires admin role (401/403 enforced).</span>
-              </div>
-              {!user && (
-                <button type="button" className="btn-primary" onClick={onRequireAuth}>Sign in as Admin</button>
-              )}
-            </div>
-          )}
-
-          <div className="panel-body" style={{ borderTop: '1px solid var(--border)' }}>
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-dim)', marginBottom: 8 }}>
-              Bonus Features (+30 pts)
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div className="rubric-row">
-                <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Bell size={13} color="var(--sky)" /> Wicket Push Alerts</span>
-                <button type="button" className="btn-secondary" style={{ height: 28, fontSize: '0.71rem' }} onClick={() => pushAlerts.toggle()}>
-                  {pushAlerts.enabled ? 'Enabled' : pushAlerts.supported ? 'Enable' : 'N/A'}
-                </button>
-              </div>
-              <div className="rubric-row">
-                <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Database size={13} color="var(--cream)" /> Offline PWA Scorecard</span>
-                <span className="source-badge">{swSupported ? 'SW Ready' : 'Local Cache'}</span>
-              </div>
-              <div className="rubric-row">
-                <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Mic size={13} color="var(--purple)" /> Voice Ask AI</span>
-                <span className="source-badge">{voiceSupported ? 'Ready' : 'Browser Dependent'}</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="panel">
-          <div className="panel-header">
-            <h3 className="panel-title"><CheckCircle2 size={15} color="var(--sky)" /> Evaluation Coverage</h3>
-            <span className="source-badge">100 + 30 pts</span>
-          </div>
-          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            {CHECKLIST.map((item) => (
-              <div key={item.area} className="rubric-row">
-                <div>
-                  <div style={{ fontWeight: 700, color: 'var(--text)' }}>{item.area}</div>
-                  <div style={{ fontSize: '0.71rem', color: 'var(--text-dim)' }}>{item.detail}</div>
+            messages.map((m) => (
+              <div key={m.id} className={`hub-comment ${user?.id === m.userId ? 'mine' : ''}`}>
+                <div className="chat-author">
+                  <strong>
+                    {m.userName}
+                    {m.userRole === 'admin' && (
+                      <span style={{ marginLeft: 6, fontSize: '0.66rem', fontWeight: 600, color: 'var(--cream)' }}>
+                        Admin
+                      </span>
+                    )}
+                  </strong>
+                  <span className="tabular">
+                    {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
                 </div>
-                <span className="rubric-pts tabular">{item.pts}</span>
+                <div>{m.text}</div>
               </div>
-            ))}
-          </div>
-        </section>
+            ))
+          )}
+          <div ref={endRef} />
+        </div>
       </div>
-    </div>
+
+      <div className="hub-reactions-bar" role="group" aria-label="Quick reactions">
+        {REACTIONS.map(({ emoji, label }) => {
+          const total = counts[emoji] || 0;
+          return (
+            <button
+              key={emoji}
+              type="button"
+              className="hub-react-btn"
+              onClick={() => handleReact(emoji)}
+              aria-label={total > 0 ? `Send ${label} reaction, ${total} total` : `Send ${label} reaction`}
+            >
+              <span aria-hidden="true">{emoji}</span>
+              {total > 0 && <span className="hub-react-count tabular" aria-hidden="true">{total}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      {displayedError && (
+        <div id="hub-chat-error" className="banner error" style={{ margin: '8px 12px 0' }} role="alert">
+          <ShieldAlert size={15} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span>{displayedError}</span>
+        </div>
+      )}
+
+      <form className="composer" onSubmit={handleSend}>
+        <label htmlFor="hub-comment-input" className="sr-only">Write a comment</label>
+        <input
+          id="hub-comment-input"
+          className="input"
+          type="text"
+          maxLength={300}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={
+            !user
+              ? 'Sign in to post a comment'
+              : cooldown > 0
+              ? `Wait ${cooldown}s to post again`
+              : 'Write a comment'
+          }
+          aria-invalid={Boolean(displayedError)}
+          aria-describedby={displayedError ? 'hub-chat-error' : undefined}
+          disabled={sending || cooldown > 0}
+        />
+        <button
+          className="btn-primary"
+          type="submit"
+          disabled={sending || cooldown > 0 || (Boolean(user) && !text.trim())}
+        >
+          <Send size={15} aria-hidden="true" />
+          <span className="sr-only">{sending ? 'Sending comment' : 'Post comment'}</span>
+        </button>
+      </form>
+    </section>
   );
 }
