@@ -114,7 +114,7 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
 
     CREATE TABLE IF NOT EXISTS chat_messages (
       id SERIAL PRIMARY KEY,
-      match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      match_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       user_name TEXT NOT NULL,
       user_role TEXT NOT NULL,
@@ -147,6 +147,9 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+
+  // Allow separate discussion rooms for real-world matches (e.g. real:<cricinfoId>)
+  await pool.query('ALTER TABLE chat_messages DROP CONSTRAINT IF EXISTS chat_messages_match_id_fkey;');
 
   // Security best practice on Supabase: enable RLS so public publishable-key PostgREST cannot read/write sensitive tables directly
   await pool.query(`
@@ -400,6 +403,20 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
     },
 
     // --- Chat ---
+    async pruneChatMessages(matchId, maxKeep = config.chatMaxMessagesPerMatch) {
+      const keep = Math.max(1, Math.floor(Number(maxKeep) || 200));
+      const res = await pool.query(
+        `DELETE FROM chat_messages
+         WHERE match_id = $1
+           AND id <= COALESCE(
+             (SELECT id FROM chat_messages WHERE match_id = $1 ORDER BY id DESC LIMIT 1 OFFSET $2),
+             -1
+           )`,
+        [matchId, keep]
+      );
+      return Number(res.rowCount || 0);
+    },
+
     async insertChatMessage({ matchId, userId, userName, userRole, text }) {
       const createdAt = new Date().toISOString();
       const res = await pool.query(
@@ -408,6 +425,7 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
          RETURNING *`,
         [matchId, userId, userName, userRole, text, createdAt]
       );
+      await db.pruneChatMessages(matchId, config.chatMaxMessagesPerMatch);
       const r = res.rows[0];
       return {
         id: r.id,
@@ -420,10 +438,14 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
       };
     },
 
-    async getRecentChat(matchId, limit = 50) {
+    async getRecentChat(matchId, limit = config.chatMaxMessagesPerMatch) {
+      const safeLimit = Math.min(
+        config.chatMaxMessagesPerMatch,
+        Math.max(1, Math.floor(Number(limit) || config.chatMaxMessagesPerMatch))
+      );
       const res = await pool.query(
         'SELECT * FROM chat_messages WHERE match_id = $1 ORDER BY id DESC LIMIT $2',
-        [matchId, limit]
+        [matchId, safeLimit]
       );
       return res.rows.reverse().map((r) => ({
         id: r.id,
@@ -500,6 +522,14 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
       );
     }
   };
+
+  const overLimit = await pool.query(
+    'SELECT match_id FROM chat_messages GROUP BY match_id HAVING COUNT(*) > $1',
+    [config.chatMaxMessagesPerMatch]
+  );
+  for (const row of overLimit.rows) {
+    await db.pruneChatMessages(row.match_id, config.chatMaxMessagesPerMatch);
+  }
 
   await seedPostgresDefaults(db);
   return db;

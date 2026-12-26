@@ -1,7 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Trophy } from 'lucide-react';
+import { resolveTeamLogoUrl } from '../teamLogos.js';
 import TeamLogo from './TeamLogo.jsx';
 import SeriesLogo from './SeriesLogo.jsx';
+
+function collectFallbackLogos(m) {
+  const combined = [
+    ...(Array.isArray(m?.seriesFallbackLogos) ? m.seriesFallbackLogos : []),
+    ...(Array.isArray(m?.teamInfo) ? m.teamInfo.map((t) => resolveTeamLogoUrl(t)) : [])
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter(Boolean);
+  return Array.from(new Set(combined)).slice(0, 2);
+}
 
 function parseRssScoreLine(title, teamInfo = []) {
   const parts = String(title || '').split(/\s+v(?:s)?\.?\s+/i);
@@ -78,6 +89,15 @@ function buildSeriesBadge(seriesName, seriesAbbr) {
   return (words[0] || String(seriesName || 'SR')).slice(0, 3).toUpperCase();
 }
 
+function getBallPillClass(kind) {
+  if (kind === 'wicket') return 'mc-ball-pill wicket';
+  if (kind === 'six') return 'mc-ball-pill six';
+  if (kind === 'four') return 'mc-ball-pill four';
+  if (kind === 'wide' || kind === 'noball' || kind === 'legbye' || kind === 'bye') return 'mc-ball-pill extra';
+  if (kind === 'dot') return 'mc-ball-pill dot';
+  return 'mc-ball-pill run';
+}
+
 const FILTER_CHIPS = [
   { id: 'all', label: 'All series' },
   { id: 'intl', label: 'International' },
@@ -104,7 +124,7 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
           name: series,
           badge: buildSeriesBadge(series, m.seriesAbbr),
           logoUrl: m.seriesLogoUrl || '',
-          fallbackLogos: m.seriesFallbackLogos || (m.teamInfo || []).map((t) => t.logoUrl).filter(Boolean),
+          fallbackLogos: collectFallbackLogos(m),
           category: cat,
           liveCount: 0,
           items: []
@@ -112,9 +132,9 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
       }
       const g = map.get(series);
       if (!g.logoUrl && m.seriesLogoUrl) g.logoUrl = m.seriesLogoUrl;
-      if ((!g.fallbackLogos || g.fallbackLogos.length < 2) && (m.teamInfo || []).length) {
-        const merged = new Set([...(g.fallbackLogos || []), ...(m.teamInfo || []).map((t) => t.logoUrl).filter(Boolean)]);
-        g.fallbackLogos = Array.from(merged).slice(0, 2);
+      const nextLogos = collectFallbackLogos(m);
+      if (g.fallbackLogos.length < 2 && nextLogos.length > 0) {
+        g.fallbackLogos = Array.from(new Set([...g.fallbackLogos, ...nextLogos])).slice(0, 2);
       }
       if (m.state === 'live') g.liveCount += 1;
       g.items.push(m);
@@ -273,7 +293,9 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
                               <div className="mc-team-row">
                                 <span className="mc-team-id">
                                   <TeamLogo logoUrl={teamA.logoUrl} name={teamA.name} short={teamA.short} size={28} />
-                                  <span className={`mc-team-name ${teamA.isBatting ? 'active' : ''}`}>{teamA.name}</span>
+                                  <span className={`mc-team-name ${teamA.isBatting ? 'active' : ''}`} title={teamA.name}>
+                                    {String(teamA.short || teamA.name).toUpperCase()}
+                                  </span>
                                 </span>
                                 {teamA.score ? (
                                   <span className="mc-score-group tabular">
@@ -289,7 +311,9 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
                               <div className="mc-team-row">
                                 <span className="mc-team-id">
                                   <TeamLogo logoUrl={teamB.logoUrl} name={teamB.name} short={teamB.short} size={28} />
-                                  <span className={`mc-team-name ${teamB.isBatting ? 'active' : ''}`}>{teamB.name}</span>
+                                  <span className={`mc-team-name ${teamB.isBatting ? 'active' : ''}`} title={teamB.name}>
+                                    {String(teamB.short || teamB.name).toUpperCase()}
+                                  </span>
                                 </span>
                                 {teamB.score ? (
                                   <span className="mc-score-group tabular">
@@ -305,7 +329,22 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
                             </div>
                             <div className="mc-status-col">
                               {isLive ? (
-                                <span className="crex-live-text"><span className="crex-live-dot" aria-hidden="true" /> Live</span>
+                                raw.latestBall?.label ? (
+                                  <span
+                                    className="mc-live-event"
+                                    aria-label={`Latest ball: ${raw.latestBall.text || raw.latestBall.label}`}
+                                  >
+                                    <span className={getBallPillClass(raw.latestBall.kind)}>
+                                      {raw.latestBall.label}
+                                    </span>
+                                    <span className="mc-ball-sub">
+                                      <span className="crex-live-dot" aria-hidden="true" />
+                                      {raw.latestBall.text || 'Ball'}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="crex-live-text"><span className="crex-live-dot" aria-hidden="true" /> Live</span>
+                                )
                               ) : (
                                 <span className="mc-result-big">{raw.state === 'result' ? 'Result' : 'Upcoming'}</span>
                               )}

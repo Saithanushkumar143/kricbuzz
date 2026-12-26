@@ -96,6 +96,14 @@ export default function LiveHubPanel({
   }, []);
 
   useEffect(() => {
+    setError('');
+    setErrorKind('');
+    setCooldown(0);
+    setBubbles([]);
+    setCounts({});
+  }, [matchId]);
+
+  useEffect(() => {
     if (!incomingReaction?.id || incomingReaction.id === lastHandledReactionId.current) return;
     lastHandledReactionId.current = incomingReaction.id;
     spawnBubble(incomingReaction.emoji, true);
@@ -120,7 +128,7 @@ export default function LiveHubPanel({
 
   function handleReact(emoji) {
     spawnBubble(emoji, false);
-    apiRequest(`/api/matches/${matchId}/reaction`, {
+    apiRequest(`/api/matches/${encodeURIComponent(matchId)}/reaction`, {
       method: 'POST',
       body: { emoji }
     }).catch(() => {});
@@ -139,7 +147,7 @@ export default function LiveHubPanel({
     setError('');
     setErrorKind('');
     try {
-      const res = await apiRequest(`/api/matches/${matchId}/chat`, {
+      const res = await apiRequest(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
         method: 'POST',
         body: { text: content }
       });
@@ -185,8 +193,8 @@ export default function LiveHubPanel({
               </span>
             )}
           </span>
-          <span className="source-badge tabular">
-            {commentCount} {commentCount === 1 ? 'comment' : 'comments'}
+          <span className="source-badge tabular" aria-label={`${commentCount} of 200 comments`}>
+            {commentCount}/200 comments
           </span>
         </div>
 

@@ -92,7 +92,8 @@ const TEAM_LOGO_MAP = {
 };
 
 export function resolveTeamLogoUrl({ logoUrl, name, short } = {}) {
-  if (logoUrl && /^https?:\/\//i.test(logoUrl)) return logoUrl;
+  const cleanLogoUrl = String(logoUrl || '').trim();
+  if (cleanLogoUrl && /^https?:\/\//i.test(cleanLogoUrl)) return cleanLogoUrl;
   const n = String(name || '').trim().toLowerCase();
   const s = String(short || '').trim().toLowerCase();
   if (n && TEAM_LOGO_MAP[n]) return TEAM_LOGO_MAP[n];
@@ -102,4 +103,11 @@ export function resolveTeamLogoUrl({ logoUrl, name, short } = {}) {
     if (key.length >= 5 && n.includes(key)) return TEAM_LOGO_MAP[key];
   }
   return '';
+}
+
+export function getLogoScaleKind(url = '') {
+  const u = String(url || '');
+  if (/flagcdn\.com/i.test(u)) return 'flag';
+  if (/espncdn\.com|hscicdn\.com/i.test(u)) return 'crest';
+  return 'default';
 }

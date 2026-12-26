@@ -152,6 +152,56 @@ function inferSeriesFromTitle(title) {
   return 'Live Cricket';
 }
 
+function parseBallEventFromText(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  if (/\bwicket\b|\bout\b|\bbowled\b|\bcaught\b|\blbw\b|\brun out\b|\bstumped\b/i.test(s)) {
+    return { label: 'W', text: 'Wicket', kind: 'wicket' };
+  }
+  if (/\bsix\b|\b6 runs?\b/i.test(s)) return { label: '6', text: 'Six', kind: 'six' };
+  if (/\bfour\b|\b4 runs?\b/i.test(s)) return { label: '4', text: 'Four', kind: 'four' };
+  if (/\bno[\s-]?ball\b/i.test(s)) return { label: 'NB', text: 'No ball', kind: 'noball' };
+  if (/\bwide\b/i.test(s)) return { label: 'WD', text: 'Wide', kind: 'wide' };
+  if (/\bleg[\s-]?bye\b/i.test(s)) return { label: 'LB', text: 'Leg bye', kind: 'legbye' };
+  if (/\bbyes?\b/i.test(s)) return { label: 'B', text: 'Bye', kind: 'bye' };
+  return null;
+}
+
+export function deriveLatestBall({ recentOvers = [], commentary = [] } = {}) {
+  for (let i = recentOvers.length - 1; i >= 0; i -= 1) {
+    const balls = recentOvers[i]?.balls;
+    if (Array.isArray(balls) && balls.length > 0) {
+      const b = balls[balls.length - 1];
+      const lbl = String(b.label || '').trim();
+      const upper = lbl.toUpperCase();
+      if (b.isWicket || upper === 'W') return { label: 'W', text: 'Wicket', kind: 'wicket', over: b.over, ballNum: b.ballNum };
+      if (b.isSix || upper === '6') return { label: '6', text: 'Six', kind: 'six', over: b.over, ballNum: b.ballNum };
+      if (b.isFour || upper === '4') return { label: '4', text: 'Four', kind: 'four', over: b.over, ballNum: b.ballNum };
+      if (b.isNoBall || /NB$/i.test(upper)) return { label: upper || 'NB', text: 'No ball', kind: 'noball', over: b.over, ballNum: b.ballNum };
+      if (b.isWide || /WD$/i.test(upper)) return { label: upper || 'WD', text: 'Wide', kind: 'wide', over: b.over, ballNum: b.ballNum };
+      if (b.isLegBye || /LB$/i.test(upper)) return { label: upper || 'LB', text: 'Leg bye', kind: 'legbye', over: b.over, ballNum: b.ballNum };
+      if (b.isBye || /^\d*B$/i.test(upper)) return { label: upper || 'B', text: 'Bye', kind: 'bye', over: b.over, ballNum: b.ballNum };
+      if (lbl === '•' || lbl === '0' || lbl === '') return { label: '•', text: 'Dot', kind: 'dot', over: b.over, ballNum: b.ballNum };
+      return { label: lbl, text: `${lbl} run${lbl === '1' ? '' : 's'}`, kind: 'run', over: b.over, ballNum: b.ballNum };
+    }
+  }
+  const c = commentary?.[0];
+  if (c) {
+    if (c.isWicket) return { label: 'W', text: 'Wicket', kind: 'wicket', over: c.over };
+    if (c.isSix) return { label: '6', text: 'Six', kind: 'six', over: c.over };
+    if (c.isFour) return { label: '4', text: 'Four', kind: 'four', over: c.over };
+    const evText = String(c.event || '').trim();
+    const parsed = parseBallEventFromText(evText);
+    if (parsed) return { ...parsed, over: c.over };
+    const numMatch = evText.match(/^(\d+)\s*run/i);
+    if (numMatch) {
+      return { label: numMatch[1], text: evText, kind: numMatch[1] === '0' ? 'dot' : 'run', over: c.over };
+    }
+    if (/no run/i.test(evText)) return { label: '•', text: 'Dot', kind: 'dot', over: c.over };
+  }
+  return null;
+}
+
 export function parseEspnScorepanel(json) {
   const groups = Array.isArray(json?.scores) ? json.scores : [];
   const items = [];
@@ -238,6 +288,8 @@ export function parseEspnScorepanel(json) {
 
       const matchLabel = String(comp.description || '').trim();
       const venue = String(comp.venue?.fullName || '').trim();
+      const lastPlayText = String(comp.situation?.lastPlay?.text || '').trim();
+      const latestBall = parseBallEventFromText(lastPlayText) || (state === 'live' ? parseBallEventFromText(statusDetail) : null);
       const titleScore = (t) => `${t.name}${t.score ? ` ${t.score.replace('-', '/')}` : ''}${t.isBatting && state === 'live' ? ' *' : ''}`;
       const title = `${titleScore(t1)} v ${titleScore(t2)}`;
       const espnLink = ev?.links?.find((l) => Array.isArray(l.rel) && l.rel.includes('summary'))?.href || league?.links?.href || '';
@@ -255,6 +307,7 @@ export function parseEspnScorepanel(json) {
         status,
         state,
         format,
+        latestBall,
         teams: [t1.short, t2.short],
         teamInfo: [
           { name: t1.name, short: t1.short, logoUrl: t1.logoUrl, score: t1.score, overs: t1.overs, isBatting: t1.isBatting },
@@ -464,6 +517,23 @@ export function buildRssFallbackDetail(item) {
     batters: [],
     bowlers: [],
     recentOvers: [],
+    latestBall: item.latestBall || null,
+    matchInfo: {
+      matchLabel: item.matchLabel || '',
+      seriesName: lookupSeriesName(item.id) || item.series || inferSeriesFromTitle(item.title),
+      format: item.format || 'Live',
+      venue: item.venue || '',
+      city: '',
+      country: '',
+      dateText: item.updatedAt || '',
+      toss: '',
+      pitchCondition: '',
+      weather: '',
+      umpires: [],
+      playingXI: [],
+      headToHead: []
+    },
+    scorecard: [],
     commentary: [
       {
         id: `rss-summary-${item.id}`,
@@ -491,15 +561,19 @@ function normalizeRecentBallChip(rawBall) {
   const val = stripHtml(String(rawBall.ball ?? ''));
   const isDot = val === '•' || val === '' || val === '0';
   const isWicket = /w/i.test(extras) && extras !== 'wd';
+  const isWide = extras === 'wd';
+  const isNoBall = extras === 'nb';
+  const isLegBye = extras === 'lb';
+  const isBye = extras === 'b';
   const label = isWicket
     ? 'W'
-    : extras === 'wd'
+    : isWide
     ? (val && !isDot && val !== '1' ? `${val}wd` : 'WD')
-    : extras === 'nb'
+    : isNoBall
     ? (val && !isDot ? `${val}nb` : 'NB')
-    : extras === 'lb'
+    : isLegBye
     ? `${val || 1}lb`
-    : extras === 'b'
+    : isBye
     ? `${val || 1}b`
     : isDot
     ? '•'
@@ -512,6 +586,11 @@ function normalizeRecentBallChip(rawBall) {
     isWicket: label.toUpperCase() === 'W',
     isSix: label === '6',
     isFour: label === '4',
+    isWide,
+    isNoBall,
+    isLegBye,
+    isBye,
+    countsAsLegal: !(isWide || isNoBall),
     isExtra: Boolean(extras && extras !== '' && !isWicket)
   };
 }
@@ -600,6 +679,7 @@ export function parseCricinfoMatchJson(matchId, raw) {
   const rawRecentOvers = Array.isArray(raw.live?.recent_overs) ? raw.live.recent_overs : [];
   const recentOvers = rawRecentOvers
     .filter((ov) => Array.isArray(ov) && ov.length > 0)
+    .slice(-10)
     .map((ov) => ({
       over: Number(ov[0]?.over_number || 0),
       balls: ov.map(normalizeRecentBallChip)
@@ -684,12 +764,135 @@ export function parseCricinfoMatchJson(matchId, raw) {
   const seriesName = raw.match?.series_name || lookupSeriesName(matchId) || inferSeriesFromTitle(raw.description || `${team1.name} vs ${team2.name}`);
   rememberSeriesName(matchId, seriesName);
 
+  // Extract Match Info (playing XI, officials, toss, pitch/weather, H2H when present in upstream JSON)
+  const tossWinner = raw.match?.toss_winner_team_id ? teamById.get(String(raw.match.toss_winner_team_id)) : null;
+  const tossDecision = stripHtml(raw.match?.toss_decision_name || raw.match?.toss_decision || '');
+  const toss = tossWinner
+    ? `${tossWinner.name}${tossDecision ? ` elected to ${tossDecision.toLowerCase()}` : ' won the toss'}`
+    : stripHtml(raw.match?.toss_text || '');
+
+  const umpires = Array.isArray(raw.official)
+    ? raw.official
+        .map((o) => {
+          const name = stripHtml(o.known_as || o.popular_name || o.name || '');
+          const role = stripHtml(o.official_type_name || o.role || 'Official');
+          return name ? { name, role } : null;
+        })
+        .filter(Boolean)
+    : [];
+
+  const playingXI = teams
+    .map((t) => {
+      const players = Array.isArray(t.player)
+        ? t.player
+            .map((p) => {
+              const name = stripHtml(p.known_as || p.popular_name || p.card_long || p.name || '');
+              if (!name) return null;
+              return {
+                id: String(p.player_id || name),
+                name,
+                role: stripHtml(p.player_role || p.role || p.batting_style || ''),
+                isCaptain: Boolean(p.captain === '1' || p.captain === 1 || p.captain === true),
+                isKeeper: Boolean(p.keeper === '1' || p.keeper === 1 || p.keeper === true)
+              };
+            })
+            .filter(Boolean)
+        : [];
+      return {
+        teamName: t.team_name || t.team_short_name || 'Team',
+        teamShort: (t.team_abbreviation || (t.team_name || 'TM').slice(0, 3)).toUpperCase(),
+        logoUrl: HSCICDN_LOGO(t.logo_image_path || t.logo_path || ''),
+        players
+      };
+    })
+    .filter((t) => t.players.length > 0);
+
+  const rawH2H = Array.isArray(raw.head_to_head)
+    ? raw.head_to_head
+    : Array.isArray(raw.match?.head_to_head)
+    ? raw.match.head_to_head
+    : [];
+  const headToHead = rawH2H.slice(0, 5).map((h, i) => ({
+    id: String(h.match_id || i),
+    summary: stripHtml(h.result || h.summary || h.description || h.title || ''),
+    date: stripHtml(h.date || h.start_date_raw || ''),
+    venue: stripHtml(h.venue || h.ground_name || '')
+  })).filter((h) => h.summary);
+
+  const matchInfo = {
+    matchLabel: stripHtml(raw.match?.match_title || raw.match?.international_number || raw.description || ''),
+    seriesName,
+    format: raw.match?.international_valid === '1' ? raw.match?.match_class || 'INTL' : raw.match?.match_class || 'Live',
+    venue: stripHtml(raw.match?.ground_name || ''),
+    city: stripHtml(raw.match?.town_name || raw.match?.ground_city || ''),
+    country: stripHtml(raw.match?.country_name || ''),
+    dateText: stripHtml(raw.match?.start_datetime_gmt || raw.match?.start_date_raw || raw.match?.date || ''),
+    toss,
+    pitchCondition: stripHtml(raw.match?.pitch_condition || raw.match?.pitch || raw.centre?.pitch_report || ''),
+    weather: stripHtml(raw.match?.weather_condition || raw.match?.weather || ''),
+    umpires,
+    playingXI,
+    headToHead
+  };
+
+  // Extract structured scorecard per innings when available in upstream JSON
+  const scorecard = parsedInnings.map((inn, idx) => {
+    const rawInn = allInnings[idx] || {};
+    const innBatRows = Array.isArray(rawInn.batting)
+      ? rawInn.batting.map((b) => ({
+          id: String(b.player_id || b.known_as || Math.random()),
+          name: stripHtml(b.known_as || b.popular_name || b.name || 'Batter'),
+          runs: Number(b.runs ?? 0),
+          balls: Number(b.balls_faced ?? b.balls ?? 0),
+          fours: Number(b.fours ?? 0),
+          sixes: Number(b.sixes ?? 0),
+          strikeRate: Number(b.strike_rate ?? 0),
+          dismissal: stripHtml(b.dismissal_string || b.out_text || b.how_out || (b.live_current_name ? 'batting' : '')),
+          isStriker: b.live_current_name === 'striker'
+        }))
+      : inn.isCurrent
+      ? batters.map((b) => ({ ...b, dismissal: b.isStriker ? 'batting*' : 'batting' }))
+      : [];
+    const innBowlRows = Array.isArray(rawInn.bowling)
+      ? rawInn.bowling.map((bw) => ({
+          id: String(bw.player_id || bw.known_as || Math.random()),
+          name: stripHtml(bw.known_as || bw.popular_name || bw.name || 'Bowler'),
+          overs: String(bw.overs ?? '0.0'),
+          maidens: Number(bw.maidens ?? 0),
+          runs: Number(bw.conceded ?? bw.runs ?? 0),
+          wickets: Number(bw.wickets ?? 0),
+          economy: Number(bw.economy_rate ?? bw.economy ?? 0)
+        }))
+      : inn.isCurrent
+      ? bowlers.map((bw) => ({ ...bw }))
+      : [];
+    const fowList = Array.isArray(rawInn.fall_of_wickets)
+      ? rawInn.fall_of_wickets.map((f) => stripHtml(f.text || `${f.wicket_number}-${f.runs} (${f.player_name || ''}, ${f.overs || ''} ov)`)).filter(Boolean)
+      : [];
+    return {
+      inningsNumber: inn.inningsNumber,
+      battingTeam: inn.battingTeam,
+      battingShort: inn.battingShort,
+      runs: inn.runs,
+      wickets: inn.wickets,
+      overs: inn.overs,
+      runRate: inn.runRate,
+      extras: rawInn.extras !== undefined ? Number(rawInn.extras) : null,
+      isCurrent: inn.isCurrent,
+      batters: innBatRows,
+      bowlers: innBowlRows,
+      fallOfWickets: fowList
+    };
+  });
+
+  const latestBall = deriveLatestBall({ recentOvers, commentary });
+
   return {
     matchId: String(matchId),
     title: raw.description || `${team1.name} vs ${team2.name}`,
     seriesName,
-    venue: raw.match?.ground_name || '',
-    format: raw.match?.international_valid === '1' ? raw.match?.match_class || 'INTL' : raw.match?.match_class || 'Live',
+    venue: matchInfo.venue,
+    format: matchInfo.format,
     status: statusText || 'Live update',
     state,
     team1,
@@ -699,7 +902,10 @@ export function parseCricinfoMatchJson(matchId, raw) {
     batters,
     bowlers,
     recentOvers,
-    commentary: commentary.slice(0, 40),
+    latestBall,
+    matchInfo,
+    scorecard,
+    commentary: commentary.slice(0, 60),
     cricinfoUrl: `https://www.espncricinfo.com/ci/engine/match/${matchId}.html`,
     source: 'espncricinfo_live_json',
     limitedDetails: false,
@@ -917,10 +1123,21 @@ export function createWorldMatchesService() {
     }
   }
 
+  function attachCachedLatestBalls(matches) {
+    if (!Array.isArray(matches)) return matches;
+    return matches.map((m) => {
+      const cached = detailCache.get(String(m.id || '').replace(/[^0-9]/g, ''))?.data;
+      if (cached?.latestBall) {
+        return { ...m, latestBall: cached.latestBall };
+      }
+      return m;
+    });
+  }
+
   async function getWorldMatches({ forceRefresh = false } = {}) {
     const now = Date.now();
     if (!forceRefresh && listCache && now - listFetchedAt < LIST_CACHE_TTL_MS) {
-      return listCache;
+      return { ...listCache, matches: attachCachedLatestBalls(listCache.matches) };
     }
 
     if (config.worldFeedEnabled === false) {
@@ -969,8 +1186,14 @@ export function createWorldMatchesService() {
     try {
       const matches = await fetchEspnScorepanel();
       if (matches.length > 0) {
-        listCache = { matches, source: 'espn_scorepanel', liveConnected: true, fetchedAt: new Date().toISOString() };
+        const enriched = attachCachedLatestBalls(matches);
+        listCache = { matches: enriched, source: 'espn_scorepanel', liveConnected: true, fetchedAt: new Date().toISOString() };
         listFetchedAt = now;
+        // Opportunistically warm live match details (bounded) so cards receive real latestBall chips on subsequent polls
+        const liveToWarm = enriched.filter((m) => m.state === 'live' && !m.latestBall && /^\d+$/.test(String(m.id))).slice(0, 4);
+        if (liveToWarm.length > 0 && process.env.NODE_ENV !== 'test') {
+          Promise.allSettled(liveToWarm.map((m) => getMatchDetail(m.id).catch(() => null)));
+        }
         return listCache;
       }
     } catch {
@@ -979,7 +1202,7 @@ export function createWorldMatchesService() {
 
     try {
       const matches = await fetchRssLive();
-      listCache = { matches, source: 'espncricinfo_rss', liveConnected: true, fetchedAt: new Date().toISOString() };
+      listCache = { matches: attachCachedLatestBalls(matches), source: 'espncricinfo_rss', liveConnected: true, fetchedAt: new Date().toISOString() };
       listFetchedAt = now;
       return listCache;
     } catch (err) {

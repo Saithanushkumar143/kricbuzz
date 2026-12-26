@@ -110,8 +110,7 @@ export function createDatabase(dbPath = config.dbPath) {
       user_name TEXT NOT NULL,
       user_role TEXT NOT NULL,
       text TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY(match_id) REFERENCES matches(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_chat_match ON chat_messages(match_id, id);
@@ -140,6 +139,8 @@ export function createDatabase(dbPath = config.dbPath) {
       created_at TEXT NOT NULL
     );
   `);
+
+  ensureChatMessagesWithoutFk(sql);
 
   const db = {
     sql,
@@ -403,6 +404,21 @@ export function createDatabase(dbPath = config.dbPath) {
     },
 
     // --- Chat ---
+    pruneChatMessages(matchId, maxKeep = config.chatMaxMessagesPerMatch) {
+      const keep = Math.max(1, Math.floor(Number(maxKeep) || 200));
+      const info = sql
+        .prepare(
+          `DELETE FROM chat_messages
+           WHERE match_id = ?
+             AND id <= COALESCE(
+               (SELECT id FROM chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?),
+               -1
+             )`
+        )
+        .run(matchId, matchId, keep);
+      return Number(info?.changes || 0);
+    },
+
     insertChatMessage({ matchId, userId, userName, userRole, text }) {
       const createdAt = new Date().toISOString();
       const result = sql
@@ -411,6 +427,7 @@ export function createDatabase(dbPath = config.dbPath) {
            VALUES (?, ?, ?, ?, ?, ?)`
         )
         .run(matchId, userId, userName, userRole, text, createdAt);
+      db.pruneChatMessages(matchId, config.chatMaxMessagesPerMatch);
       return {
         id: Number(result.lastInsertRowid),
         matchId,
@@ -422,10 +439,14 @@ export function createDatabase(dbPath = config.dbPath) {
       };
     },
 
-    getRecentChat(matchId, limit = 50) {
+    getRecentChat(matchId, limit = config.chatMaxMessagesPerMatch) {
+      const safeLimit = Math.min(
+        config.chatMaxMessagesPerMatch,
+        Math.max(1, Math.floor(Number(limit) || config.chatMaxMessagesPerMatch))
+      );
       const rows = sql
         .prepare('SELECT * FROM chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT ?')
-        .all(matchId, limit);
+        .all(matchId, safeLimit);
       return rows.reverse().map((r) => ({
         id: r.id,
         matchId: r.match_id,
@@ -502,8 +523,46 @@ export function createDatabase(dbPath = config.dbPath) {
     }
   };
 
+  const overLimit = sql
+    .prepare('SELECT match_id FROM chat_messages GROUP BY match_id HAVING COUNT(*) > ?')
+    .all(config.chatMaxMessagesPerMatch);
+  for (const row of overLimit) {
+    db.pruneChatMessages(row.match_id, config.chatMaxMessagesPerMatch);
+  }
+
   seedDefaults(db);
   return db;
+}
+
+function ensureChatMessagesWithoutFk(sql) {
+  const fks = sql.prepare('PRAGMA foreign_key_list(chat_messages)').all();
+  if (!fks.length) return;
+  sql.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    sql.exec('BEGIN;');
+    sql.exec(`
+      CREATE TABLE chat_messages_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        match_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        user_role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO chat_messages_new (id, match_id, user_id, user_name, user_role, text, created_at)
+      SELECT id, match_id, user_id, user_name, user_role, text, created_at FROM chat_messages;
+      DROP TABLE chat_messages;
+      ALTER TABLE chat_messages_new RENAME TO chat_messages;
+      CREATE INDEX IF NOT EXISTS idx_chat_match ON chat_messages(match_id, id);
+    `);
+    sql.exec('COMMIT;');
+  } catch (err) {
+    try { sql.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  } finally {
+    sql.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 function seedDefaults(db) {

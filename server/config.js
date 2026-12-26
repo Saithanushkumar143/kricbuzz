@@ -38,5 +38,6 @@ export const config = {
   cricketDataApiKey: process.env.CRICKETDATA_API_KEY || '',
   worldFeedEnabled: process.env.WORLD_FEED_ENABLED !== 'false',
   chatRateLimitMax: Number(process.env.CHAT_RATE_LIMIT_MAX || 5),
-  chatRateLimitWindowMs: Number(process.env.CHAT_RATE_LIMIT_WINDOW_MS || 10_000)
+  chatRateLimitWindowMs: Number(process.env.CHAT_RATE_LIMIT_WINDOW_MS || 10_000),
+  chatMaxMessagesPerMatch: Math.max(1, Number(process.env.CHAT_MAX_MESSAGES_PER_MATCH || 200))
 };

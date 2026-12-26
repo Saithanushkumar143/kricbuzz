@@ -358,21 +358,39 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     return res.status(201).json({ status: 'ok', reaction: event });
   });
 
+  const REAL_ROOM_ID_RE = /^real:[a-zA-Z0-9_-]{1,64}$/;
+
+  async function resolveChatRoom(rawId) {
+    const id = String(rawId || '').trim();
+    if (!id) return null;
+    if (REAL_ROOM_ID_RE.test(id)) {
+      return { id, isReal: true };
+    }
+    const match = await db.getMatch(id);
+    if (!match) return null;
+    return { id: match.id, isReal: false };
+  }
+
   app.get('/api/matches/:id/chat', asyncHandler(async (req, res) => {
-    const match = await db.getMatch(req.params.id);
-    if (!match) return res.status(404).json({ error: 'Match not found' });
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
-    res.json({ matchId: match.id, messages: await db.getRecentChat(match.id, limit) });
+    const room = await resolveChatRoom(req.params.id);
+    if (!room) return res.status(404).json({ error: 'Match not found' });
+    const maxMessages = config.chatMaxMessagesPerMatch;
+    const limit = Math.min(maxMessages, Math.max(1, Number(req.query.limit) || maxMessages));
+    res.json({
+      matchId: room.id,
+      maxMessages,
+      messages: await db.getRecentChat(room.id, limit)
+    });
   }));
 
   app.post('/api/matches/:id/chat', requireAuth, asyncHandler(async (req, res) => {
-    const match = await db.getMatch(req.params.id);
-    if (!match) return res.status(404).json({ error: 'Match not found' });
+    const room = await resolveChatRoom(req.params.id);
+    if (!room) return res.status(404).json({ error: 'Match not found' });
 
     const text = String(req.body?.text || '').trim();
     if (!text) return res.status(400).json({ error: 'Chat message text is required' });
 
-    const rateKey = `${req.user.id}:${match.id}`;
+    const rateKey = `${req.user.id}:${room.id}`;
     const limitCheck = chatRateLimiter.check(rateKey);
     if (!limitCheck.allowed) {
       res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
@@ -393,15 +411,15 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     }
 
     const message = await db.insertChatMessage({
-      matchId: match.id,
+      matchId: room.id,
       userId: req.user.id,
       userName: req.user.name,
       userRole: req.user.role,
       text
     });
 
-    wsHub?.broadcast?.(match.id, { type: 'chat', matchId: match.id, message });
-    return res.status(201).json({ message });
+    wsHub?.broadcast?.(room.id, { type: 'chat', matchId: room.id, message });
+    return res.status(201).json({ message, maxMessages: config.chatMaxMessagesPerMatch });
   }));
 
   // --- Ask the Match (Required contract + M6b) ---

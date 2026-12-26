@@ -209,6 +209,79 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(limited.status, 429);
   });
 
+  it('keeps discussions separate per match and prunes each room to latest 200 comments', async () => {
+    const roomA = 'real:match-alpha';
+    const roomB = 'real:match-beta';
+
+    // Invalid unknown match IDs and malformed real: IDs must still return 404
+    const missingRes = await jsonReq('/api/matches/nonexistent-match/chat');
+    assert.equal(missingRes.status, 404);
+    const badRealRes = await jsonReq(`/api/matches/${encodeURIComponent('real:bad/id space')}/chat`);
+    assert.equal(badRealRes.status, 404);
+
+    // Seed 205 comments into roomA and 3 comments into roomB
+    for (let i = 1; i <= 205; i += 1) {
+      srv.db.insertChatMessage({
+        matchId: roomA,
+        userId: 'u-alpha',
+        userName: 'Alpha Fan',
+        userRole: 'fan',
+        text: `Alpha comment #${i}`
+      });
+    }
+    for (let i = 1; i <= 3; i += 1) {
+      srv.db.insertChatMessage({
+        matchId: roomB,
+        userId: 'u-beta',
+        userName: 'Beta Fan',
+        userRole: 'fan',
+        text: `Beta comment #${i}`
+      });
+    }
+
+    // roomA must contain ONLY the latest 200 comments (#6 .. #205); #1 .. #5 deleted
+    const resA = await jsonReq(`/api/matches/${encodeURIComponent(roomA)}/chat?limit=200`);
+    assert.equal(resA.status, 200);
+    assert.equal(resA.data.matchId, roomA);
+    assert.equal(resA.data.maxMessages, 200);
+    assert.equal(resA.data.messages.length, 200);
+    assert.equal(resA.data.messages[0].text, 'Alpha comment #6');
+    assert.equal(resA.data.messages[199].text, 'Alpha comment #205');
+
+    // Confirm raw SQLite table pruned older rows for roomA
+    const rawCountA = srv.db.sql
+      .prepare('SELECT COUNT(*) AS cnt FROM chat_messages WHERE match_id = ?')
+      .get(roomA);
+    assert.equal(Number(rawCountA.cnt), 200);
+
+    // roomB remains completely separate and intact
+    const resB = await jsonReq(`/api/matches/${encodeURIComponent(roomB)}/chat?limit=200`);
+    assert.equal(resB.status, 200);
+    assert.equal(resB.data.messages.length, 3);
+    assert.equal(resB.data.messages[0].text, 'Beta comment #1');
+    assert.equal(resB.data.messages[2].text, 'Beta comment #3');
+    assert.ok(resB.data.messages.every((m) => m.matchId === roomB));
+
+    // Posting via API to roomA succeeds (201) and keeps count strictly at 200
+    const postRes = await jsonReq(`/api/matches/${encodeURIComponent(roomA)}/chat`, {
+      method: 'POST',
+      body: { text: 'Alpha live API comment #206' },
+      token: fanToken
+    });
+    assert.equal(postRes.status, 201);
+    assert.equal(postRes.data.message.matchId, roomA);
+
+    const afterA = await jsonReq(`/api/matches/${encodeURIComponent(roomA)}/chat?limit=200`);
+    assert.equal(afterA.data.messages.length, 200);
+    assert.equal(afterA.data.messages[0].text, 'Alpha comment #7');
+    assert.equal(afterA.data.messages[199].text, 'Alpha live API comment #206');
+
+    const rawAfterA = srv.db.sql
+      .prepare('SELECT COUNT(*) AS cnt FROM chat_messages WHERE match_id = ?')
+      .get(roomA);
+    assert.equal(Number(rawAfterA.cnt), 200);
+  });
+
   it('POST /api/matches/:id/ask returns grounded answers and refuses out-of-scope', async () => {
     const topRes = await jsonReq('/api/matches/demo/ask', {
       method: 'POST',

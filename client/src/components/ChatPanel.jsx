@@ -46,6 +46,12 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
   const endRef = useRef(null);
 
   useEffect(() => {
+    setError('');
+    setErrorKind('');
+    setCooldown(0);
+  }, [matchId]);
+
+  useEffect(() => {
     if (!messages?.length) return;
     endRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: 'end' });
   }, [messages?.length]);
@@ -74,7 +80,7 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
     setError('');
     setErrorKind('');
     try {
-      const res = await apiRequest(`/api/matches/${matchId}/chat`, {
+      const res = await apiRequest(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
         method: 'POST',
         body: { text: content }
       });
@@ -104,7 +110,7 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
             <MessageSquare size={20} color="var(--text-dim)" aria-hidden="true" />
             <span>No messages yet. Say hello or talk about the last over.</span>
             <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>
-              Chat follows our community guidelines.
+              Latest 200 comments kept per match. Follows community guidelines.
             </span>
           </div>
         ) : (

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { getLogoScaleKind } from '../teamLogos.js';
 import TeamLogo from './TeamLogo.jsx';
 
 export default function SeriesLogo({
@@ -9,47 +10,62 @@ export default function SeriesLogo({
   variant = '',
   size = 30
 }) {
-  const [failed, setFailed] = useState(false);
+  const cleanLogoUrl = typeof logoUrl === 'string' ? logoUrl.trim() : '';
 
-  if (logoUrl && !failed) {
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [pairFailed, setPairFailed] = useState(false);
+
+  const normalizedFallback = Array.isArray(fallbackLogos)
+    ? Array.from(
+        new Set(
+          fallbackLogos
+            .map((u) => (typeof u === 'string' ? u.trim() : ''))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const pair = (
+    logoFailed && cleanLogoUrl
+      ? normalizedFallback.filter((u) => u !== cleanLogoUrl)
+      : normalizedFallback
+  ).slice(0, 2);
+  const pairKey = pair.join('|');
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [cleanLogoUrl]);
+
+  useEffect(() => {
+    setPairFailed(false);
+  }, [pairKey]);
+
+  if (cleanLogoUrl && !logoFailed) {
     return (
       <span
+        className="series-logo-frame"
         aria-hidden="true"
         style={{
           width: size,
           height: size,
-          borderRadius: 8,
-          background: '#ffffff',
-          border: '1px solid var(--border-strong)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          overflow: 'hidden',
-          flex: '0 0 auto',
-          padding: 2
+          minWidth: size
         }}
       >
         <img
-          src={logoUrl}
+          key="primary"
+          className={`series-logo-img is-${getLogoScaleKind(cleanLogoUrl)}`}
+          src={cleanLogoUrl}
           alt=""
-          width={size - 4}
-          height={size - 4}
+          width={size}
+          height={size}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
-            display: 'block'
-          }}
+          onError={() => setLogoFailed(true)}
         />
       </span>
     );
   }
 
-  const pair = Array.isArray(fallbackLogos) ? fallbackLogos.filter(Boolean).slice(0, 2) : [];
   const isBilateral = /\btour of\b|\bvs\b|\bin\b/i.test(String(name || ''));
 
   if (isBilateral && pair.length === 2) {
@@ -76,46 +92,39 @@ export default function SeriesLogo({
     );
   }
 
-  if (pair.length >= 1) {
+  if (pair.length >= 1 && !pairFailed) {
     return (
       <span
+        className="series-logo-frame"
         aria-hidden="true"
         style={{
           width: size,
           height: size,
-          borderRadius: 8,
-          background: '#ffffff',
-          border: '1px solid var(--border-strong)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          overflow: 'hidden',
-          flex: '0 0 auto',
-          padding: 2
+          minWidth: size
         }}
       >
         <img
+          key="single-fallback"
+          className={`series-logo-img is-${getLogoScaleKind(pair[0])}`}
           src={pair[0]}
           alt=""
-          width={size - 4}
-          height={size - 4}
+          width={size}
+          height={size}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain',
-            display: 'block'
-          }}
+          onError={() => setPairFailed(true)}
         />
       </span>
     );
   }
 
   return (
-    <span className={`series-avatar ${variant}`} aria-hidden="true" style={{ width: size, height: size }}>
+    <span
+      className={`series-avatar${variant ? ` ${variant}` : ''}`}
+      aria-hidden="true"
+      style={{ width: size, height: size, minWidth: size }}
+    >
       {short}
     </span>
   );

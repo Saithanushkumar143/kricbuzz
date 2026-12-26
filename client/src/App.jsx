@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   Gauge,
@@ -26,6 +27,7 @@ import LiveHubPanel from './components/LiveHubPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
 
 const THEME_KEY = 'krikbuzz_crex_theme';
+const MAX_CHAT_MESSAGES = 200;
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -64,10 +66,20 @@ export default function App() {
   const [lastPollMs, setLastPollMs] = useState(Date.now());
   const [lastPollSec, setLastPollSec] = useState(0);
 
-  // Live fan chat & floating reaction bubbles
-  const chatRoomId = 'demo';
+  // Separate live discussion room per match (keeps only latest 200 comments per match)
+  const chatRoomId = selectedRealId ? `real:${selectedRealId}` : 'demo';
+  const activeChatRoomRef = useRef(chatRoomId);
+  activeChatRoomRef.current = chatRoomId;
   const [chatMessages, setChatMessages] = useState([]);
   const [incomingReaction, setIncomingReaction] = useState(null);
+
+  const appendChatMessage = useCallback((msg) => {
+    if (!msg) return;
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg].slice(-MAX_CHAT_MESSAGES);
+    });
+  }, []);
 
   const [user, setUser] = useState(() => getStoredUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -188,26 +200,131 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    apiRequest(`/api/matches/${chatRoomId}/chat?limit=50`)
-      .then((r) => setChatMessages(r.messages || []))
-      .catch(() => {});
+    let cancelled = false;
+    setChatMessages([]);
+    setIncomingReaction(null);
+    apiRequest(`/api/matches/${encodeURIComponent(chatRoomId)}/chat?limit=${MAX_CHAT_MESSAGES}`)
+      .then((r) => {
+        if (!cancelled) {
+          setChatMessages((r.messages || []).slice(-MAX_CHAT_MESSAGES));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setChatMessages([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [chatRoomId]);
 
   const socket = useMatchSocket(chatRoomId, 0, {
     onChat: (msg) => {
-      setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100));
+      if (msg?.matchId && msg.matchId !== activeChatRoomRef.current) return;
+      appendChatMessage(msg);
     },
     onReaction: (ev) => {
+      if (ev?.matchId && ev.matchId !== activeChatRoomRef.current) return;
       setIncomingReaction(ev);
     }
   });
 
   const liveCount = (worldData?.matches || []).filter((m) => m.state === 'live').length;
 
+  // Close Discuss drawer automatically whenever leaving an opened match
+  useEffect(() => {
+    if (section !== 'live' && discussOpen) {
+      setDiscussOpen(false);
+    }
+  }, [section, discussOpen]);
+
+  // Seed History API state so hardware/browser Back navigates inside the app instead of closing it
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    const matchFromHash = hash.match(/^#match\/([^/]+)/);
+    if (matchFromHash) {
+      const id = decodeURIComponent(matchFromHash[1]);
+      setSelectedRealId(id);
+      setLiveSubTab('live');
+      setSection('live');
+      window.history.replaceState({ kbView: 'matches', matchId: '' }, '', window.location.pathname + window.location.search);
+      window.history.pushState({ kbView: 'live', matchId: id, tab: 'live' }, '', `#match/${encodeURIComponent(id)}`);
+    } else if (!window.history.state?.kbView) {
+      window.history.replaceState({ kbView: 'matches', matchId: '' }, '', window.location.pathname + window.location.search);
+    }
+
+    const onPopState = (ev) => {
+      const st = ev.state;
+      if (st?.kbView === 'discuss' && st.matchId) {
+        setSelectedRealId(st.matchId);
+        setSection('live');
+        setDiscussOpen(true);
+        return;
+      }
+      if (st?.kbView === 'live' && st.matchId) {
+        setDiscussOpen(false);
+        setSelectedRealId(st.matchId);
+        if (st.tab) setLiveSubTab(st.tab);
+        setSection('live');
+        return;
+      }
+      // Default: return safely to Matches directory instead of exiting
+      setDiscussOpen(false);
+      setAuthModalOpen(false);
+      setSection((curr) => (curr === 'live' || curr === 'ask' ? 'matches' : st?.kbView || 'matches'));
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   function openRealMatch(id) {
+    setDiscussOpen(false);
     setSelectedRealId(id);
     setLiveSubTab('live');
     setSection('live');
+    if (window.history.state?.kbView !== 'live' || window.history.state?.matchId !== id) {
+      window.history.pushState({ kbView: 'live', matchId: id, tab: 'live' }, '', `#match/${encodeURIComponent(id)}`);
+    }
+  }
+
+  function goBackToMatches() {
+    setDiscussOpen(false);
+    if (window.history.state?.kbView === 'live' || window.history.state?.kbView === 'discuss') {
+      window.history.back();
+    } else {
+      setSection('matches');
+      window.history.replaceState({ kbView: 'matches', matchId: '' }, '', window.location.pathname + window.location.search);
+    }
+  }
+
+  function openDiscussDrawer() {
+    if (section !== 'live' || !selectedRealId) return;
+    setDiscussOpen(true);
+    if (window.history.state?.kbView !== 'discuss') {
+      window.history.pushState(
+        { kbView: 'discuss', matchId: selectedRealId, tab: liveSubTab },
+        '',
+        `#match/${encodeURIComponent(selectedRealId)}/discuss`
+      );
+    }
+  }
+
+  function closeDiscussDrawer() {
+    if (window.history.state?.kbView === 'discuss') {
+      window.history.back();
+    } else {
+      setDiscussOpen(false);
+    }
+  }
+
+  function navigateSection(nextSection) {
+    setDiscussOpen(false);
+    setSection(nextSection);
+    if (nextSection !== 'live') {
+      window.history.replaceState({ kbView: nextSection, matchId: '' }, '', window.location.pathname + window.location.search);
+    }
   }
 
   return (
@@ -216,17 +333,42 @@ export default function App() {
 
       <div className="crex-sticky">
         <header className="crex-topbar">
-          <button type="button" className="crex-brand" onClick={() => setSection('matches')}>
-            <span className="crex-logo-box" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-                <rect x="6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                <rect x="10.8" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                <rect x="15.6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                <rect x="6" y="3.5" width="12" height="2.2" rx="1" fill="#fbcf58" />
-              </svg>
-            </span>
-            <span>Krikbuzz</span>
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+            {section === 'live' ? (
+              <>
+                <button
+                  type="button"
+                  className="crex-icon-btn"
+                  onClick={goBackToMatches}
+                  aria-label="Back to matches"
+                  title="Back to matches"
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                </button>
+                <span className="crex-match-header-title">
+                  {realDetail?.team1?.short && realDetail?.team2?.short
+                    ? `${realDetail.team1.short} vs ${realDetail.team2.short}${
+                        realDetail.matchInfo?.matchLabel && realDetail.matchInfo.matchLabel.length <= 20
+                          ? `, ${realDetail.matchInfo.matchLabel}`
+                          : ''
+                      }`
+                    : 'Live match'}
+                </span>
+              </>
+            ) : (
+              <button type="button" className="crex-brand" onClick={() => navigateSection('matches')}>
+                <span className="crex-logo-box" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+                    <rect x="6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                    <rect x="10.8" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                    <rect x="15.6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
+                    <rect x="6" y="3.5" width="12" height="2.2" rx="1" fill="#fbcf58" />
+                  </svg>
+                </span>
+                <span>Krikbuzz</span>
+              </button>
+            )}
+          </div>
 
           <div className="crex-topbar-right">
             {(section === 'matches' || section === 'series') && (
@@ -305,9 +447,12 @@ export default function App() {
         )}
 
         {section === 'live' && (
-          <nav className="crex-subnav" aria-label="Live match views">
+          <nav className="crex-subnav" aria-label="Match sections">
             {[
+              { id: 'info', label: 'Match info' },
               { id: 'live', label: 'Live' },
+              { id: 'scorecard', label: 'Scorecard' },
+              { id: 'commentary', label: 'Commentary' },
               { id: 'graphs', label: 'Graphs' },
               { id: 'ask', label: 'Match Q&A' }
             ].map((t) => (
@@ -315,7 +460,17 @@ export default function App() {
                 key={t.id}
                 type="button"
                 className={`crex-subtab sky-underline ${liveSubTab === t.id ? 'active' : ''}`}
-                onClick={() => setLiveSubTab(t.id)}
+                aria-current={liveSubTab === t.id ? 'page' : undefined}
+                onClick={() => {
+                  setLiveSubTab(t.id);
+                  if (selectedRealId) {
+                    window.history.replaceState(
+                      { kbView: 'live', matchId: selectedRealId, tab: t.id },
+                      '',
+                      `#match/${encodeURIComponent(selectedRealId)}`
+                    );
+                  }
+                }}
               >
                 {t.label}
               </button>
@@ -374,7 +529,7 @@ export default function App() {
             matchId={chatRoomId}
             user={user}
             messages={chatMessages}
-            onMessageSent={(msg) => setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg])}
+            onMessageSent={appendChatMessage}
             onRequireAuth={() => setAuthModalOpen(true)}
             socket={socket}
             incomingReaction={incomingReaction}
@@ -384,28 +539,30 @@ export default function App() {
         )}
       </main>
 
-      <button type="button" className="discuss-fab" onClick={() => setDiscussOpen(true)} aria-label="Open fan chat discussion">
-        <MessageSquare size={17} />
-        <span>Discuss</span>
-      </button>
+      {section === 'live' && selectedRealId && (
+        <button type="button" className="discuss-fab" onClick={openDiscussDrawer} aria-label="Open fan chat discussion">
+          <MessageSquare size={17} aria-hidden="true" />
+          <span>Discuss</span>
+        </button>
+      )}
 
-      {discussOpen && (
-        <div className="drawer-backdrop" onClick={() => setDiscussOpen(false)}>
+      {section === 'live' && discussOpen && (
+        <div className="drawer-backdrop" onClick={closeDiscussDrawer}>
           <div className="drawer-sheet" role="dialog" aria-modal="true" aria-label="Fan Chat Discussion" onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
               <h3 className="panel-title">
-                <MessageSquare size={16} color="var(--sky)" />
-                Fan Discuss ({chatMessages.length})
+                <MessageSquare size={16} color="var(--sky)" aria-hidden="true" />
+                Fan Discuss ({chatMessages.length}/{MAX_CHAT_MESSAGES})
               </h3>
-              <button type="button" className="crex-icon-btn" onClick={() => setDiscussOpen(false)} aria-label="Close chat">
-                <X size={16} />
+              <button type="button" className="crex-icon-btn" onClick={closeDiscussDrawer} aria-label="Close chat">
+                <X size={16} aria-hidden="true" />
               </button>
             </div>
             <ChatPanel
               matchId={chatRoomId}
               user={user}
               messages={chatMessages}
-              onMessageSent={(msg) => setChatMessages((prev) => prev.some((m) => m.id === msg.id) ? prev : [...prev, msg])}
+              onMessageSent={appendChatMessage}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           </div>
@@ -430,7 +587,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 className={`crex-dock-btn ${active ? 'active' : ''}`}
-                onClick={() => setSection(item.id)}
+                onClick={() => navigateSection(item.id)}
               >
                 <span className="crex-dock-icon">
                   <Icon size={18} />
