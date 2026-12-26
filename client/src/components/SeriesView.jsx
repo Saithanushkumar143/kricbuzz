@@ -233,7 +233,7 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
                 }}
                 onClick={() => setExpanded((p) => ({ ...p, [grp.name]: !isOpen }))}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1, overflow: 'hidden' }}>
                   <SeriesLogo
                     logoUrl={grp.logoUrl}
                     fallbackLogos={grp.fallbackLogos}
@@ -242,16 +242,13 @@ export default function SeriesView({ worldData, searchQuery, onSelectRealMatch }
                     variant={badgeCls}
                     size={32}
                   />
-                  <div style={{ minWidth: 0 }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="series-title">{grp.name}</div>
                     <div
-                      style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '0.74rem', color: 'var(--text-muted)' }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.74rem', color: 'var(--text-muted)' }}
                       className="tabular"
                     >
                       <span>{grp.items.length} match{grp.items.length === 1 ? '' : 'es'}</span>
-                      {grp.liveCount > 0 && (
-                        <span style={{ color: 'var(--coral)', fontWeight: 600 }}>{grp.liveCount} live</span>
-                      )}
                     </div>
                   </div>
                 </div>

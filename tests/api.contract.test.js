@@ -282,6 +282,86 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(Number(rawAfterA.cnt), 200);
   });
 
+  it('keeps the hub room isolated from matches and prunes it to latest 500 comments', async () => {
+    for (let i = 1; i <= 505; i += 1) {
+      srv.db.insertChatMessage({
+        matchId: 'hub',
+        userId: 'u-hub',
+        userName: 'Hub Fan',
+        userRole: 'fan',
+        text: `Hub comment #${i}`
+      });
+    }
+
+    const hubRes = await jsonReq('/api/matches/hub/chat?limit=500');
+    assert.equal(hubRes.status, 200);
+    assert.equal(hubRes.data.matchId, 'hub');
+    assert.equal(hubRes.data.maxMessages, 500);
+    assert.equal(hubRes.data.messages.length, 500);
+    assert.equal(hubRes.data.messages[0].text, 'Hub comment #6');
+    assert.equal(hubRes.data.messages[499].text, 'Hub comment #505');
+
+    const rawHub = srv.db.sql
+      .prepare('SELECT COUNT(*) AS cnt FROM chat_messages WHERE match_id = ?')
+      .get('hub');
+    assert.equal(Number(rawHub.cnt), 500);
+
+    // Match room B remains completely untouched by hub messages
+    const matchRes = await jsonReq('/api/matches/real%3Amatch-beta/chat?limit=200');
+    assert.equal(matchRes.status, 200);
+    assert.equal(matchRes.data.messages.length, 3);
+    assert.ok(matchRes.data.messages.every((m) => m.matchId === 'real:match-beta'));
+
+    // Posting via API keeps hub strictly capped at 500
+    const postHub = await jsonReq('/api/matches/hub/chat', {
+      method: 'POST',
+      body: { text: 'Hub live API comment #506' },
+      token: fanToken
+    });
+    assert.equal(postHub.status, 201);
+    assert.equal(postHub.data.maxMessages, 500);
+    assert.equal(postHub.data.message.matchId, 'hub');
+
+    const afterHub = await jsonReq('/api/matches/hub/chat?limit=500');
+    assert.equal(afterHub.data.messages.length, 500);
+    assert.equal(afterHub.data.messages[0].text, 'Hub comment #7');
+    assert.equal(afterHub.data.messages[499].text, 'Hub live API comment #506');
+
+    // WebSocket /ws?matchId=hub must stay open, emit replay_complete, and deliver live hub chat
+    const wsUrl = `${baseUrl.replace('http:', 'ws:')}/ws?matchId=hub&since=0`;
+    const received = [];
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Hub WS timeout')), 5000);
+      ws.addEventListener('message', async (ev) => {
+        const msg = JSON.parse(String(ev.data));
+        received.push(msg);
+        if (msg.type === 'replay_complete') {
+          await jsonReq('/api/matches/hub/chat', {
+            method: 'POST',
+            body: { text: 'Hub WS live check #507' },
+            token: fanToken
+          });
+        }
+        if (msg.type === 'chat' && msg.message?.text === 'Hub WS live check #507') {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      ws.addEventListener('close', (ev) => {
+        clearTimeout(timer);
+        if (ev.code === 1008) reject(new Error('Hub WS unexpectedly closed with 1008'));
+      });
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    ws.close();
+    assert.ok(received.some((m) => m.type === 'replay_complete' && m.matchId === 'hub'));
+    assert.ok(received.some((m) => m.type === 'chat' && m.message?.text === 'Hub WS live check #507'));
+  });
+
   it('POST /api/matches/:id/ask returns grounded answers and refuses out-of-scope', async () => {
     const topRes = await jsonReq('/api/matches/demo/ask', {
       method: 'POST',
@@ -297,6 +377,69 @@ describe('Required API & WebSocket contract', () => {
     });
     assert.equal(weatherRes.status, 200);
     assert.equal(weatherRes.data.refused, true);
+  });
+
+  it('enforces rate limiting (429) on Hub chat, match chat, and Match Q&A ask boxes', async () => {
+    // 1. Hub chat rate limit (5 per 10s -> 6th returns 429)
+    // Note: earlier hub test already posted 2 messages as fanToken; use a fresh user token for deterministic 5->429
+    const rateUserRes = await jsonReq('/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'ratelimit@test.local', password: 'Password123!', name: 'Rate Tester' }
+    });
+    assert.equal(rateUserRes.status, 201);
+    const rateToken = rateUserRes.data.token;
+
+    for (let i = 1; i <= 5; i += 1) {
+      const r = await jsonReq('/api/matches/hub/chat', {
+        method: 'POST',
+        body: { text: `Hub rate msg ${i}` },
+        token: rateToken
+      });
+      assert.equal(r.status, 201);
+    }
+    const hubLimited = await jsonReq('/api/matches/hub/chat', {
+      method: 'POST',
+      body: { text: 'Hub rate msg 6' },
+      token: rateToken
+    });
+    assert.equal(hubLimited.status, 429);
+    assert.equal(hubLimited.data.code, 'RATE_LIMITED');
+    assert.ok(hubLimited.data.retryAfterSec >= 1);
+
+    // 2. Match Q&A (/api/matches/classic-t5/ask) rate limit (5 per 10s -> 6th returns 429)
+    for (let i = 1; i <= 5; i += 1) {
+      const r = await jsonReq('/api/matches/classic-t5/ask', {
+        method: 'POST',
+        body: { question: `Who is top scorer? (${i})` },
+        token: rateToken
+      });
+      assert.equal(r.status, 200);
+    }
+    const askLimited = await jsonReq('/api/matches/classic-t5/ask', {
+      method: 'POST',
+      body: { question: 'Who is top scorer? (6)' },
+      token: rateToken
+    });
+    assert.equal(askLimited.status, 429);
+    assert.equal(askLimited.data.code, 'RATE_LIMITED');
+    assert.ok(askLimited.data.retryAfterSec >= 1);
+
+    // 3. Real-match Q&A (/api/world-matches/:id/ask) rate limit (5 per 10s -> 6th returns 429)
+    for (let i = 1; i <= 5; i += 1) {
+      await jsonReq('/api/world-matches/999999/ask', {
+        method: 'POST',
+        body: { question: `What is the score? (${i})` },
+        token: rateToken
+      });
+    }
+    const worldAskLimited = await jsonReq('/api/world-matches/999999/ask', {
+      method: 'POST',
+      body: { question: 'What is the score? (6)' },
+      token: rateToken
+    });
+    assert.equal(worldAskLimited.status, 429);
+    assert.equal(worldAskLimited.data.code, 'RATE_LIMITED');
+    assert.ok(worldAskLimited.data.retryAfterSec >= 1);
   });
 
   it('WebSocket /ws?matchId=demo&since=<seq> replays missed balls before live ones', async () => {

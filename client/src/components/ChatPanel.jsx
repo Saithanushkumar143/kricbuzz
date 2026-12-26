@@ -110,7 +110,7 @@ export default function ChatPanel({ matchId, user, messages, onMessageSent, onRe
             <MessageSquare size={20} color="var(--text-dim)" aria-hidden="true" />
             <span>No messages yet. Say hello or talk about the last over.</span>
             <span style={{ fontSize: '0.74rem', color: 'var(--text-dim)' }}>
-              Latest 200 comments kept per match. Follows community guidelines.
+              Latest 200 kept per match. Limit: 5 messages / 10s. Follows community guidelines.
             </span>
           </div>
         ) : (

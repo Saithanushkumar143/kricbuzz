@@ -162,6 +162,9 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
     ALTER TABLE push_subscriptions ENABLE ROW LEVEL SECURITY;
   `);
 
+  const getChatMaxKeep = (roomId) =>
+    roomId === 'hub' ? config.chatMaxMessagesPerHub : config.chatMaxMessagesPerMatch;
+
   const db = {
     kind: 'postgres',
     pool,
@@ -403,8 +406,8 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
     },
 
     // --- Chat ---
-    async pruneChatMessages(matchId, maxKeep = config.chatMaxMessagesPerMatch) {
-      const keep = Math.max(1, Math.floor(Number(maxKeep) || 200));
+    async pruneChatMessages(matchId, maxKeep = getChatMaxKeep(matchId)) {
+      const keep = Math.max(1, Math.floor(Number(maxKeep) || getChatMaxKeep(matchId)));
       const res = await pool.query(
         `DELETE FROM chat_messages
          WHERE match_id = $1
@@ -425,7 +428,7 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
          RETURNING *`,
         [matchId, userId, userName, userRole, text, createdAt]
       );
-      await db.pruneChatMessages(matchId, config.chatMaxMessagesPerMatch);
+      await db.pruneChatMessages(matchId, getChatMaxKeep(matchId));
       const r = res.rows[0];
       return {
         id: r.id,
@@ -438,10 +441,11 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
       };
     },
 
-    async getRecentChat(matchId, limit = config.chatMaxMessagesPerMatch) {
+    async getRecentChat(matchId, limit = getChatMaxKeep(matchId)) {
+      const maxKeep = getChatMaxKeep(matchId);
       const safeLimit = Math.min(
-        config.chatMaxMessagesPerMatch,
-        Math.max(1, Math.floor(Number(limit) || config.chatMaxMessagesPerMatch))
+        maxKeep,
+        Math.max(1, Math.floor(Number(limit) || maxKeep))
       );
       const res = await pool.query(
         'SELECT * FROM chat_messages WHERE match_id = $1 ORDER BY id DESC LIMIT $2',
@@ -524,11 +528,13 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
   };
 
   const overLimit = await pool.query(
-    'SELECT match_id FROM chat_messages GROUP BY match_id HAVING COUNT(*) > $1',
-    [config.chatMaxMessagesPerMatch]
+    'SELECT match_id, COUNT(*)::int AS cnt FROM chat_messages GROUP BY match_id'
   );
   for (const row of overLimit.rows) {
-    await db.pruneChatMessages(row.match_id, config.chatMaxMessagesPerMatch);
+    const maxKeep = getChatMaxKeep(row.match_id);
+    if (Number(row.cnt) > maxKeep) {
+      await db.pruneChatMessages(row.match_id, maxKeep);
+    }
   }
 
   await seedPostgresDefaults(db);

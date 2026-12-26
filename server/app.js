@@ -53,9 +53,15 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
   const app = express();
   const { optionalAuth, requireAuth, requireRole } = makeAuthMiddleware(db);
   const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
+  const askRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
+  const reactionRateLimiter = new SlidingWindowRateLimiter(15, 5_000);
   const worldMatchesService = injectedWorldService || createWorldMatchesService();
 
-  const pruneTimer = setInterval(() => chatRateLimiter.prune(), 60_000);
+  const pruneTimer = setInterval(() => {
+    chatRateLimiter.prune();
+    askRateLimiter.prune();
+    reactionRateLimiter.prune();
+  }, 60_000);
   pruneTimer.unref?.();
 
   app.use(cors());
@@ -188,9 +194,20 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     });
   });
 
-  app.post('/api/world-matches/:id/ask', asyncHandler(async (req, res) => {
+  app.post('/api/world-matches/:id/ask', optionalAuth, asyncHandler(async (req, res) => {
     const question = String(req.body?.question || '').trim();
     if (!question) return res.status(400).json({ error: 'question is required' });
+    if (question.length > 400) return res.status(400).json({ error: 'question must be 400 characters or fewer' });
+    const rateKey = `${req.user?.id || req.ip || 'anon'}:world:${req.params.id}`;
+    const limitCheck = askRateLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+      return res.status(429).json({
+        error: `Rate limit exceeded: max ${config.chatRateLimitMax} questions per ${config.chatRateLimitWindowMs / 1000} seconds. Try again in ${limitCheck.retryAfterSec}s.`,
+        code: 'RATE_LIMITED',
+        retryAfterSec: limitCheck.retryAfterSec
+      });
+    }
     try {
       const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh: false });
       return res.json({ ...answerRealMatchQuestion(question, detail), source: detail.source, updatedAt: detail.updatedAt });
@@ -335,7 +352,6 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
 
   // --- Fan Chat (Required contract + M5) ---
   const ALLOWED_REACTIONS = ['🔥', '🏏', '💯', '🎉', '😮', '👏', '❤️', '🙌'];
-  const reactionRateLimiter = new SlidingWindowRateLimiter(15, 5_000);
 
   app.post('/api/matches/:id/reaction', (req, res) => {
     const emoji = String(req.body?.emoji || '').trim();
@@ -345,7 +361,12 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     const clientKey = `${req.ip || 'anon'}:${req.params.id}`;
     const check = reactionRateLimiter.check(clientKey);
     if (!check.allowed) {
-      return res.status(429).json({ error: 'Slow down reactions' });
+      res.setHeader('Retry-After', String(check.retryAfterSec));
+      return res.status(429).json({
+        error: `Slow down reactions. Try again in ${check.retryAfterSec}s.`,
+        code: 'RATE_LIMITED',
+        retryAfterSec: check.retryAfterSec
+      });
     }
     const event = {
       type: 'reaction',
@@ -363,18 +384,21 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
   async function resolveChatRoom(rawId) {
     const id = String(rawId || '').trim();
     if (!id) return null;
+    if (id === 'hub') {
+      return { id: 'hub', isReal: false, isHub: true, maxMessages: config.chatMaxMessagesPerHub };
+    }
     if (REAL_ROOM_ID_RE.test(id)) {
-      return { id, isReal: true };
+      return { id, isReal: true, isHub: false, maxMessages: config.chatMaxMessagesPerMatch };
     }
     const match = await db.getMatch(id);
     if (!match) return null;
-    return { id: match.id, isReal: false };
+    return { id: match.id, isReal: false, isHub: false, maxMessages: config.chatMaxMessagesPerMatch };
   }
 
   app.get('/api/matches/:id/chat', asyncHandler(async (req, res) => {
     const room = await resolveChatRoom(req.params.id);
     if (!room) return res.status(404).json({ error: 'Match not found' });
-    const maxMessages = config.chatMaxMessagesPerMatch;
+    const maxMessages = room.maxMessages;
     const limit = Math.min(maxMessages, Math.max(1, Number(req.query.limit) || maxMessages));
     res.json({
       matchId: room.id,
@@ -419,17 +443,28 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     });
 
     wsHub?.broadcast?.(room.id, { type: 'chat', matchId: room.id, message });
-    return res.status(201).json({ message, maxMessages: config.chatMaxMessagesPerMatch });
+    return res.status(201).json({ message, maxMessages: room.maxMessages });
   }));
 
   // --- Ask the Match (Required contract + M6b) ---
-  app.post('/api/matches/:id/ask', asyncHandler(async (req, res) => {
+  app.post('/api/matches/:id/ask', optionalAuth, asyncHandler(async (req, res) => {
     const match = await db.getMatch(req.params.id);
     if (!match) return res.status(404).json({ error: 'Match not found' });
 
     const question = String(req.body?.question || '').trim();
     if (!question) return res.status(400).json({ error: 'question is required' });
     if (question.length > 400) return res.status(400).json({ error: 'question must be 400 characters or fewer' });
+
+    const rateKey = `${req.user?.id || req.ip || 'anon'}:${match.id}`;
+    const limitCheck = askRateLimiter.check(rateKey);
+    if (!limitCheck.allowed) {
+      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+      return res.status(429).json({
+        error: `Rate limit exceeded: max ${config.chatRateLimitMax} questions per ${config.chatRateLimitWindowMs / 1000} seconds. Try again in ${limitCheck.retryAfterSec}s.`,
+        code: 'RATE_LIMITED',
+        retryAfterSec: limitCheck.retryAfterSec
+      });
+    }
 
     const cycleBalls = await db.getCycleBalls(match.id, match.cycle);
     const scorecard = computeScorecard(match, cycleBalls);

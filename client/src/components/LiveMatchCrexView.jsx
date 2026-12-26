@@ -174,6 +174,17 @@ export default function LiveMatchCrexView({
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
   const [qaList, setQaList] = useState([]);
+  const [askCooldown, setAskCooldown] = useState(0);
+  const [askError, setAskError] = useState('');
+
+  useEffect(() => {
+    if (askCooldown <= 0) {
+      setAskError('');
+      return undefined;
+    }
+    const t = setTimeout(() => setAskCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [askCooldown]);
   const [selectedInnIdx, setSelectedInnIdx] = useState(0);
   const oversScrollRef = useRef(null);
 
@@ -332,17 +343,24 @@ export default function LiveMatchCrexView({
 
   async function submitQuestion(rawQ) {
     const q = String(rawQ ?? question).trim();
-    if (!q || !realDetail?.matchId) return;
+    if (!q || !realDetail?.matchId || asking || askCooldown > 0) return;
     setAsking(true);
-    setQuestion('');
+    setAskError('');
     try {
       const res = await apiRequest(`/api/world-matches/${realDetail.matchId}/ask`, {
         method: 'POST',
         body: { question: q }
       });
+      setQuestion('');
       setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: res.answer, refused: res.refused }]);
     } catch (err) {
-      setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: err.message, refused: true }]);
+      if (err?.status === 429) {
+        const waitSec = err.data?.retryAfterSec || 5;
+        setAskCooldown(waitSec);
+        setAskError(`Too many questions at once. Wait ${waitSec}s to ask again.`);
+      } else {
+        setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: err.message, refused: true }]);
+      }
     } finally {
       setAsking(false);
     }
@@ -834,52 +852,72 @@ export default function LiveMatchCrexView({
           </>
         )}
 
-        {/* SCORECARD TAB (shortcuts in innings selector) */}
-        {subTab === 'scorecard' && (
-          <section className="panel" aria-label="Match scorecard">
-            <div className="panel-header">
-              <h3 className="panel-title">Scorecard</h3>
-              {vm.cricinfoUrl && (
-                <a
-                  href={vm.cricinfoUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ fontSize: '0.76rem', color: 'var(--sky-bright)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}
-                >
-                  Full scorecard
-                  <ExternalLink size={12} aria-hidden="true" />
-                  <span className="sr-only">(opens in new tab)</span>
-                </a>
-              )}
-            </div>
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {vm.scorecard.length === 0 ? (
-                <div className="state-box">Scorecard details are not published yet.</div>
+        {/* SCORECARD TAB — Reference layout: 2-tab switcher + clean full-width batting/extras/bowling */}
+        {subTab === 'scorecard' && (() => {
+          const inningsTabs = [...vm.scorecard];
+          if (inningsTabs.length === 1) {
+            const battedShort = String(inningsTabs[0].battingShort || '').toUpperCase();
+            const otherTeam =
+              battedShort === String(vm.team1.short || '').toUpperCase() ? vm.team2 : vm.team1;
+            inningsTabs.push({
+              inningsNumber: 2,
+              battingTeam: otherTeam.name,
+              battingShort: otherTeam.short,
+              yetToBat: true,
+              batters: [],
+              bowlers: [],
+              fallOfWickets: []
+            });
+          }
+
+          return (
+            <section className="sc-wrap" aria-label="Match scorecard">
+              {inningsTabs.length === 0 ? (
+                <div className="panel">
+                  <div className="state-box">Scorecard details are not published yet.</div>
+                </div>
               ) : (
                 <>
-                  <div className="scorecard-inn-tabs" role="tablist" aria-label="Select innings">
-                    {vm.scorecard.map((inn, idx) => (
-                      <button
-                        key={inn.inningsNumber}
-                        type="button"
-                        role="tab"
-                        aria-selected={safeInnIdx === idx}
-                        className={`scorecard-inn-tab tabular ${safeInnIdx === idx ? 'active' : ''}`}
-                        onClick={() => setSelectedInnIdx(idx)}
-                      >
-                        {String(inn.battingShort || inn.battingTeam).toUpperCase()} {inn.runs}-{inn.wickets}
-                        {inn.overs ? ` (${inn.overs})` : ''}
-                      </button>
-                    ))}
+                  <div
+                    className={`sc-inn-grid ${inningsTabs.length > 2 ? 'multi' : ''}`}
+                    role="tablist"
+                    aria-label="Select innings"
+                  >
+                    {inningsTabs.map((inn, idx) => {
+                      const isYet = Boolean(inn.yetToBat);
+                      const isActive = !isYet && safeInnIdx === idx;
+                      const shortLabel = String(inn.battingShort || inn.battingTeam || 'TM').toUpperCase();
+                      return (
+                        <button
+                          key={`${inn.inningsNumber}-${shortLabel}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          disabled={isYet}
+                          className={`sc-inn-btn tabular ${isActive ? 'active' : ''} ${isYet ? 'yet' : ''}`}
+                          onClick={() => !isYet && setSelectedInnIdx(idx)}
+                        >
+                          <span className="sc-inn-code">{shortLabel}</span>
+                          {isYet ? (
+                            <span className="sc-inn-sub">Yet to bat</span>
+                          ) : (
+                            <span className="sc-inn-score">
+                              {inn.runs}-{inn.wickets}
+                              {inn.overs ? ` (${inn.overs})` : ''}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {activeScorecardInn && (
-                    <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
+                    <div className="sc-board">
                       <div className="crex-table-section">
-                        <table className="crex-table" aria-label={`${activeScorecardInn.battingShort} batting scorecard`}>
+                        <table className="sc-table" aria-label={`${activeScorecardInn.battingShort} batting scorecard`}>
                           <thead>
                             <tr>
-                              <th scope="col">Batter</th>
+                              <th scope="col">Batter &#8595;</th>
                               <th scope="col" className="num">R</th>
                               <th scope="col" className="num">B</th>
                               <th scope="col" className="num">4s</th>
@@ -889,29 +927,34 @@ export default function LiveMatchCrexView({
                           </thead>
                           <tbody>
                             {activeScorecardInn.batters?.length > 0 ? (
-                              activeScorecardInn.batters.map((b) => (
-                                <tr key={b.id || b.name}>
-                                  <td className="player-cell">
-                                    <div>
-                                      {b.name}
-                                      {b.isStriker ? '*' : ''}
-                                    </div>
-                                    {b.dismissal && (
-                                      <div style={{ fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-muted)' }}>
-                                        {b.dismissal}
+                              activeScorecardInn.batters.map((b) => {
+                                const isNotOut = !b.dismissal;
+                                return (
+                                  <tr key={b.id || b.name}>
+                                    <td className="sc-player-cell">
+                                      <div className={`sc-player-name ${isNotOut ? 'not-out' : ''}`}>
+                                        <span>{b.name}</span>
+                                        {b.isStriker && (
+                                          <span className="sc-bat-mark" title="On strike" aria-label="on strike">
+                                            &#127951;
+                                          </span>
+                                        )}
                                       </div>
-                                    )}
-                                  </td>
-                                  <td className="num tabular runs-bold">{b.runs}</td>
-                                  <td className="num tabular">{b.balls}</td>
-                                  <td className="num tabular">{b.fours}</td>
-                                  <td className="num tabular">{b.sixes}</td>
-                                  <td className="num tabular">{Number(b.strikeRate || 0).toFixed(1)}</td>
-                                </tr>
-                              ))
+                                      <div className="sc-player-sub">
+                                        {b.dismissal || (activeScorecardInn.isCurrent ? 'Batting' : 'Not out')}
+                                      </div>
+                                    </td>
+                                    <td className="num tabular sc-runs">{b.runs}</td>
+                                    <td className="num tabular">{b.balls}</td>
+                                    <td className="num tabular">{b.fours}</td>
+                                    <td className="num tabular">{b.sixes}</td>
+                                    <td className="num tabular">{Number(b.strikeRate || 0).toFixed(2)}</td>
+                                  </tr>
+                                );
+                              })
                             ) : (
                               <tr>
-                                <td colSpan={6} style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                                <td colSpan={6} className="sc-empty-cell">
                                   Detailed batter rows are not available in this feed snapshot.
                                 </td>
                               </tr>
@@ -920,16 +963,20 @@ export default function LiveMatchCrexView({
                         </table>
                       </div>
 
-                      <div className="fow-strip tabular" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                        <span>
-                          <strong>Total:</strong> {activeScorecardInn.runs}-{activeScorecardInn.wickets}
-                          {activeScorecardInn.overs ? ` (${activeScorecardInn.overs} ov)` : ''}
-                        </span>
-                        {activeScorecardInn.extras !== null && (
-                          <span>
-                            <strong>Extras:</strong> {activeScorecardInn.extras}
-                          </span>
-                        )}
+                      <div className="sc-extras-row tabular">
+                        <div className="sc-extras-left">
+                          <span className="sc-extras-label">Extras:</span>
+                          <strong>{activeScorecardInn.extras ?? 0}</strong>
+                        </div>
+                        <div className="sc-total-right">
+                          <span className="sc-extras-label">Total:</span>
+                          <strong>
+                            {activeScorecardInn.runs}-{activeScorecardInn.wickets}
+                          </strong>
+                          {activeScorecardInn.overs ? (
+                            <span className="sc-overs-dim">({activeScorecardInn.overs} ov)</span>
+                          ) : null}
+                        </div>
                       </div>
 
                       {activeScorecardInn.fallOfWickets?.length > 0 && (
@@ -939,7 +986,7 @@ export default function LiveMatchCrexView({
                       )}
 
                       <div className="crex-table-section">
-                        <table className="crex-table" aria-label="Bowling figures">
+                        <table className="sc-table" aria-label="Bowling figures">
                           <thead>
                             <tr>
                               <th scope="col">Bowler</th>
@@ -954,17 +1001,21 @@ export default function LiveMatchCrexView({
                             {activeScorecardInn.bowlers?.length > 0 ? (
                               activeScorecardInn.bowlers.map((bw) => (
                                 <tr key={bw.id || bw.name}>
-                                  <td className="player-cell">{bw.name}</td>
+                                  <td className="sc-player-cell">
+                                    <div className={`sc-player-name ${bw.isCurrent ? 'not-out' : ''}`}>
+                                      {bw.name}
+                                    </div>
+                                  </td>
                                   <td className="num tabular">{bw.overs}</td>
                                   <td className="num tabular">{bw.maidens ?? 0}</td>
                                   <td className="num tabular">{bw.runs}</td>
-                                  <td className="num tabular runs-bold">{bw.wickets}</td>
+                                  <td className="num tabular sc-runs">{bw.wickets}</td>
                                   <td className="num tabular">{Number(bw.economy || 0).toFixed(2)}</td>
                                 </tr>
                               ))
                             ) : (
                               <tr>
-                                <td colSpan={6} style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                                <td colSpan={6} className="sc-empty-cell">
                                   Detailed bowling figures are not available in this feed snapshot.
                                 </td>
                               </tr>
@@ -972,13 +1023,23 @@ export default function LiveMatchCrexView({
                           </tbody>
                         </table>
                       </div>
+
+                      {vm.cricinfoUrl && (
+                        <div className="sc-footer-link">
+                          <a href={vm.cricinfoUrl} target="_blank" rel="noopener noreferrer">
+                            Full scorecard on ESPNcricinfo
+                            <ExternalLink size={12} aria-hidden="true" />
+                            <span className="sr-only">(opens in new tab)</span>
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
               )}
-            </div>
-          </section>
-        )}
+            </section>
+          );
+        })()}
 
         {/* COMMENTARY TAB */}
         {subTab === 'commentary' && (
@@ -1128,6 +1189,13 @@ export default function LiveMatchCrexView({
                 </div>
               )}
             </div>
+            {(askCooldown > 0 || askError) && (
+              <div className="banner error" style={{ margin: '0 12px 8px' }} role="alert">
+                <span>
+                  {askCooldown > 0 ? `Too many questions at once. Wait ${askCooldown}s to ask again.` : askError}
+                </span>
+              </div>
+            )}
             <form
               className="composer"
               onSubmit={(e) => {
@@ -1137,16 +1205,17 @@ export default function LiveMatchCrexView({
             >
               <input
                 className="input"
+                maxLength={400}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Ask about this live match..."
+                placeholder={askCooldown > 0 ? `Wait ${askCooldown}s to ask again` : 'Ask about this live match (5 / 10s)...'}
                 aria-label="Ask a question about this match"
-                disabled={asking}
+                disabled={asking || askCooldown > 0}
               />
               <button
                 className="btn-primary"
                 type="submit"
-                disabled={asking || !question.trim()}
+                disabled={asking || askCooldown > 0 || !question.trim()}
                 aria-label="Send question"
               >
                 <Send size={15} aria-hidden="true" />

@@ -39,5 +39,6 @@ export const config = {
   worldFeedEnabled: process.env.WORLD_FEED_ENABLED !== 'false',
   chatRateLimitMax: Number(process.env.CHAT_RATE_LIMIT_MAX || 5),
   chatRateLimitWindowMs: Number(process.env.CHAT_RATE_LIMIT_WINDOW_MS || 10_000),
-  chatMaxMessagesPerMatch: Math.max(1, Number(process.env.CHAT_MAX_MESSAGES_PER_MATCH || 200))
+  chatMaxMessagesPerMatch: Math.max(1, Number(process.env.CHAT_MAX_MESSAGES_PER_MATCH || 200)),
+  chatMaxMessagesPerHub: Math.max(1, Number(process.env.CHAT_MAX_MESSAGES_PER_HUB || 500))
 };

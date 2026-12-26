@@ -87,10 +87,36 @@ export function createWsHub({ server, db, pubsub, worldMatchesService }) {
     });
 
     try {
+      // Isolated global Fan Hub watchparty room: /ws?matchId=hub
+      if (matchId === 'hub') {
+        client.replaying = false;
+        safeSend(
+          ws,
+          JSON.stringify({
+            type: 'replay_complete',
+            matchId: 'hub',
+            since: sinceSeq ?? 0,
+            lastSeq: 0,
+            replayedCount: 0
+          })
+        );
+        return;
+      }
+
       // Real-world live match push room: /ws?matchId=real:<cricinfoId>
       if (matchId.startsWith('real:')) {
         const realId = matchId.slice(5);
         client.replaying = false;
+        safeSend(
+          ws,
+          JSON.stringify({
+            type: 'replay_complete',
+            matchId,
+            since: sinceSeq ?? 0,
+            lastSeq: 0,
+            replayedCount: 0
+          })
+        );
         const cached = worldMatchesService?.getCachedDetail?.(realId) || null;
         if (cached) {
           safeSend(ws, JSON.stringify({ type: 'real_match_snapshot', matchId: realId, emittedAt: Date.now(), match: cached }));

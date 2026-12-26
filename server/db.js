@@ -142,6 +142,9 @@ export function createDatabase(dbPath = config.dbPath) {
 
   ensureChatMessagesWithoutFk(sql);
 
+  const getChatMaxKeep = (roomId) =>
+    roomId === 'hub' ? config.chatMaxMessagesPerHub : config.chatMaxMessagesPerMatch;
+
   const db = {
     sql,
     close() {
@@ -404,8 +407,8 @@ export function createDatabase(dbPath = config.dbPath) {
     },
 
     // --- Chat ---
-    pruneChatMessages(matchId, maxKeep = config.chatMaxMessagesPerMatch) {
-      const keep = Math.max(1, Math.floor(Number(maxKeep) || 200));
+    pruneChatMessages(matchId, maxKeep = getChatMaxKeep(matchId)) {
+      const keep = Math.max(1, Math.floor(Number(maxKeep) || getChatMaxKeep(matchId)));
       const info = sql
         .prepare(
           `DELETE FROM chat_messages
@@ -427,7 +430,7 @@ export function createDatabase(dbPath = config.dbPath) {
            VALUES (?, ?, ?, ?, ?, ?)`
         )
         .run(matchId, userId, userName, userRole, text, createdAt);
-      db.pruneChatMessages(matchId, config.chatMaxMessagesPerMatch);
+      db.pruneChatMessages(matchId, getChatMaxKeep(matchId));
       return {
         id: Number(result.lastInsertRowid),
         matchId,
@@ -439,10 +442,11 @@ export function createDatabase(dbPath = config.dbPath) {
       };
     },
 
-    getRecentChat(matchId, limit = config.chatMaxMessagesPerMatch) {
+    getRecentChat(matchId, limit = getChatMaxKeep(matchId)) {
+      const maxKeep = getChatMaxKeep(matchId);
       const safeLimit = Math.min(
-        config.chatMaxMessagesPerMatch,
-        Math.max(1, Math.floor(Number(limit) || config.chatMaxMessagesPerMatch))
+        maxKeep,
+        Math.max(1, Math.floor(Number(limit) || maxKeep))
       );
       const rows = sql
         .prepare('SELECT * FROM chat_messages WHERE match_id = ? ORDER BY id DESC LIMIT ?')
@@ -524,10 +528,13 @@ export function createDatabase(dbPath = config.dbPath) {
   };
 
   const overLimit = sql
-    .prepare('SELECT match_id FROM chat_messages GROUP BY match_id HAVING COUNT(*) > ?')
-    .all(config.chatMaxMessagesPerMatch);
+    .prepare('SELECT match_id, COUNT(*) AS cnt FROM chat_messages GROUP BY match_id')
+    .all();
   for (const row of overLimit) {
-    db.pruneChatMessages(row.match_id, config.chatMaxMessagesPerMatch);
+    const maxKeep = getChatMaxKeep(row.match_id);
+    if (Number(row.cnt) > maxKeep) {
+      db.pruneChatMessages(row.match_id, maxKeep);
+    }
   }
 
   seedDefaults(db);

@@ -28,6 +28,8 @@ import AuthModal from './components/AuthModal.jsx';
 
 const THEME_KEY = 'krikbuzz_crex_theme';
 const MAX_CHAT_MESSAGES = 200;
+const HUB_ROOM_ID = 'hub';
+const MAX_HUB_MESSAGES = 500;
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -78,6 +80,18 @@ export default function App() {
     setChatMessages((prev) => {
       if (prev.some((m) => m.id === msg.id)) return prev;
       return [...prev, msg].slice(-MAX_CHAT_MESSAGES);
+    });
+  }, []);
+
+  // Isolated Live Hub room (keeps latest 500 comments, separate from match Discuss drawers)
+  const [hubMessages, setHubMessages] = useState([]);
+  const [hubIncomingReaction, setHubIncomingReaction] = useState(null);
+
+  const appendHubMessage = useCallback((msg) => {
+    if (!msg) return;
+    setHubMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg].slice(-MAX_HUB_MESSAGES);
     });
   }, []);
 
@@ -230,6 +244,33 @@ export default function App() {
     }
   });
 
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest(`/api/matches/${HUB_ROOM_ID}/chat?limit=${MAX_HUB_MESSAGES}`)
+      .then((r) => {
+        if (!cancelled) {
+          setHubMessages((r.messages || []).slice(-MAX_HUB_MESSAGES));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHubMessages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const hubSocket = useMatchSocket(HUB_ROOM_ID, 0, {
+    onChat: (msg) => {
+      if (msg?.matchId && msg.matchId !== HUB_ROOM_ID) return;
+      appendHubMessage(msg);
+    },
+    onReaction: (ev) => {
+      if (ev?.matchId && ev.matchId !== HUB_ROOM_ID) return;
+      setHubIncomingReaction(ev);
+    }
+  });
+
   const liveCount = (worldData?.matches || []).filter((m) => m.state === 'live').length;
 
   // Close Discuss drawer automatically whenever leaving an opened match
@@ -332,8 +373,8 @@ export default function App() {
       <a href="#main-content" className="skip-link">Skip to live scores</a>
 
       <div className="crex-sticky">
-        <header className="crex-topbar">
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+        <header className={`crex-topbar ${section === 'live' ? 'in-match' : ''}`}>
+          <div className="crex-topbar-left">
             {section === 'live' ? (
               <>
                 <button
@@ -373,7 +414,7 @@ export default function App() {
           <div className="crex-topbar-right">
             {(section === 'matches' || section === 'series') && (
               <label className="crex-search-pill">
-                <Search size={14} aria-hidden="true" />
+                <Search size={13} aria-hidden="true" />
                 <input
                   type="search"
                   placeholder="Search"
@@ -479,7 +520,7 @@ export default function App() {
         )}
       </div>
 
-      <main id="main-content" className="crex-main">
+      <main id="main-content" className={`crex-main ${section === 'live' ? 'in-match' : ''}`}>
         {section === 'matches' && (
           <MatchesDirectoryView
             worldData={worldData}
@@ -526,13 +567,14 @@ export default function App() {
 
         {section === 'hub' && (
           <LiveHubPanel
-            matchId={chatRoomId}
+            matchId={HUB_ROOM_ID}
+            maxMessages={MAX_HUB_MESSAGES}
             user={user}
-            messages={chatMessages}
-            onMessageSent={appendChatMessage}
+            messages={hubMessages}
+            onMessageSent={appendHubMessage}
             onRequireAuth={() => setAuthModalOpen(true)}
-            socket={socket}
-            incomingReaction={incomingReaction}
+            socket={hubSocket}
+            incomingReaction={hubIncomingReaction}
             pushAlerts={pushAlerts}
             onOpenAsk={() => setSection('ask')}
           />

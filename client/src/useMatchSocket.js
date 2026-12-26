@@ -82,6 +82,11 @@ export function useMatchSocket(matchId, initialSince, handlers) {
             h?.onSnapshot?.(msg);
             break;
 
+          case 'real_match_snapshot':
+          case 'real_match_update':
+            setStatus('live');
+            break;
+
           case 'ball':
             if (typeof msg.seq === 'number') {
               if (msg.seq <= lastSeqRef.current) return; // deduplicate
@@ -130,8 +135,12 @@ export function useMatchSocket(matchId, initialSince, handlers) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (closedByUser) return;
+        if (ev?.code === 1008) {
+          setStatus('offline');
+          return;
+        }
         setStatus(navigator.onLine ? 'reconnecting' : 'offline');
         scheduleReconnect();
       };
