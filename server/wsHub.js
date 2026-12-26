@@ -1,7 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { computeScorecard } from './cricket.js';
 
-export function createWsHub({ server, db, pubsub }) {
+export function createWsHub({ server, db, pubsub, worldMatchesService }) {
   const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
   const rooms = new Map();
 
@@ -87,6 +87,24 @@ export function createWsHub({ server, db, pubsub }) {
     });
 
     try {
+      // Real-world live match push room: /ws?matchId=real:<cricinfoId>
+      if (matchId.startsWith('real:')) {
+        const realId = matchId.slice(5);
+        client.replaying = false;
+        const cached = worldMatchesService?.getCachedDetail?.(realId) || null;
+        if (cached) {
+          safeSend(ws, JSON.stringify({ type: 'real_match_snapshot', matchId: realId, emittedAt: Date.now(), match: cached }));
+        } else if (worldMatchesService) {
+          worldMatchesService
+            .getMatchDetail(realId)
+            .then((detail) => {
+              safeSend(ws, JSON.stringify({ type: 'real_match_snapshot', matchId: realId, emittedAt: Date.now(), match: detail }));
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
       const match = await db.getMatch(matchId);
       if (!match) {
         safeSend(ws, JSON.stringify({ type: 'error', error: `Match '${matchId}' not found` }));
@@ -167,6 +185,16 @@ export function createWsHub({ server, db, pubsub }) {
   return {
     broadcast(matchId, event) {
       pubsub.publish(matchId, event);
+    },
+
+    getWatchedRealIds() {
+      const ids = [];
+      for (const [mId, room] of rooms.entries()) {
+        if (mId.startsWith('real:') && room.size > 0) {
+          ids.push(mId.slice(5));
+        }
+      }
+      return ids;
     },
 
     getStats() {

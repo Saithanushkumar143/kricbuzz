@@ -11,7 +11,7 @@ import {
 } from '../server/cricket.js';
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
-import { buildRssFallbackDetail, parseCricinfoRss } from '../server/worldMatches.js';
+import { buildRssFallbackDetail, computeMatchDelta, parseCricinfoRss } from '../server/worldMatches.js';
 
 function makeTestMatch() {
   return {
@@ -203,5 +203,16 @@ describe('World cricket RSS parser', () => {
     assert.equal(fb.activeInnings.runs, 142);
     assert.equal(fb.activeInnings.wickets, 3);
     assert.equal(fb.activeInnings.battingShort, 'IND');
+  });
+
+  it('computes compact delta events for low-latency ball pushes', () => {
+    const prev = { activeInnings: { battingShort: 'IND', runs: 100, wickets: 2, overs: '10.1' }, commentary: [{ id: '1' }], status: 'Live', state: 'live' };
+    const four = { activeInnings: { battingShort: 'IND', runs: 104, wickets: 2, overs: '10.2' }, commentary: [{ id: '2' }], status: 'Live', state: 'live' };
+    const wkt = { activeInnings: { battingShort: 'IND', runs: 104, wickets: 3, overs: '10.3' }, commentary: [{ id: '3' }], status: 'Live', state: 'live' };
+    const same = { activeInnings: { battingShort: 'IND', runs: 100, wickets: 2, overs: '10.1' }, commentary: [{ id: '1' }], status: 'Live', state: 'live' };
+
+    assert.equal(computeMatchDelta(prev, same).changed, false);
+    assert.equal(computeMatchDelta(prev, four).ballEvent, 'FOUR!');
+    assert.equal(computeMatchDelta(four, wkt).ballEvent, 'WICKET!');
   });
 });

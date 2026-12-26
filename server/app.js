@@ -49,11 +49,11 @@ async function formatMatchListItem(match, db) {
 // Express 4 async error wrapper
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-export function createApp({ db, wsHub, simulator, ai, pubsub }) {
+export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService: injectedWorldService, livePoller }) {
   const app = express();
   const { optionalAuth, requireAuth, requireRole } = makeAuthMiddleware(db);
   const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
-  const worldMatchesService = createWorldMatchesService();
+  const worldMatchesService = injectedWorldService || createWorldMatchesService();
 
   const pruneTimer = setInterval(() => chatRateLimiter.prune(), 60_000);
   pruneTimer.unref?.();
@@ -77,7 +77,8 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
       pubsubMode: pubsub?.getMode?.() || 'memory',
       aiProvider: ai.getProviderName(),
       ws: wsHub?.getStats?.() || { totalConnections: 0 },
-      simulator: simulator?.getStatus?.() || { running: false }
+      simulator: simulator?.getStatus?.() || { running: false },
+      livePipeline: livePoller?.getStatus?.() || { running: false, feedMetrics: worldMatchesService.getMetrics() }
     });
   });
 
@@ -148,6 +149,44 @@ export function createApp({ db, wsHub, simulator, ai, pubsub }) {
       return res.status(502).json({ error: `Unable to fetch live match ${req.params.id}: ${err.message}` });
     }
   }));
+
+  app.get('/api/world-matches/:id/stream', async (req, res) => {
+    const id = req.params.id;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    let lastFingerprint = '';
+    const sendEvent = (eventName, payload) => {
+      if (closed) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const tick = async () => {
+      try {
+        const detail = await worldMatchesService.getMatchDetail(id, { forceRefresh: false });
+        const fp = `${detail.activeInnings?.runs}-${detail.activeInnings?.wickets}-${detail.activeInnings?.overs}-${detail.commentary?.[0]?.id || ''}-${detail.status}`;
+        if (fp !== lastFingerprint) {
+          lastFingerprint = fp;
+          sendEvent('match_update', { matchId: id, emittedAt: Date.now(), match: detail });
+        } else {
+          res.write(': heartbeat\n\n');
+        }
+      } catch (err) {
+        sendEvent('stream_error', { error: err.message });
+      }
+    };
+
+    await tick();
+    const timer = setInterval(tick, 2500);
+    req.on('close', () => {
+      closed = true;
+      clearInterval(timer);
+    });
+  });
 
   app.post('/api/world-matches/:id/ask', asyncHandler(async (req, res) => {
     const question = String(req.body?.question || '').trim();

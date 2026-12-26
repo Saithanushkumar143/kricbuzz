@@ -8,6 +8,7 @@ import { createPubSub } from './pubsub.js';
 import { createWsHub } from './wsHub.js';
 import { createSimulator } from './simulator.js';
 import { createApp } from './app.js';
+import { createLiveStreamPoller, createWorldMatchesService } from './worldMatches.js';
 
 function getNetworkAddresses(port) {
   const urls = [];
@@ -46,11 +47,13 @@ export async function startServer(overrides = {}) {
 
   const ai = createAIService();
   const pubsub = await createPubSub({ redisUrl, instanceId: config.instanceId });
+  const worldMatchesService = createWorldMatchesService();
 
   const server = http.createServer();
-  const wsHub = createWsHub({ server, db, pubsub });
+  const wsHub = createWsHub({ server, db, pubsub, worldMatchesService });
+  const livePoller = createLiveStreamPoller({ worldMatchesService, wsHub, intervalMs: 2500 });
   const simulator = createSimulator({ db, wsHub, ai });
-  const app = createApp({ db, wsHub, simulator, ai, pubsub });
+  const app = createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService, livePoller });
 
   server.on('request', app);
 
@@ -61,6 +64,7 @@ export async function startServer(overrides = {}) {
 
   if (simAutostart) {
     simulator.start();
+    livePoller.start();
   }
 
   console.log(
@@ -73,6 +77,7 @@ export async function startServer(overrides = {}) {
 
   async function stop() {
     simulator.stop();
+    livePoller.stop();
     wsHub.close();
     await pubsub.close();
     await new Promise((resolve) => server.close(resolve));

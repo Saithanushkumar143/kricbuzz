@@ -19,6 +19,7 @@ import { apiRequest, cacheMatchSnapshot, getCachedMatchSnapshot, getStoredToken,
 import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
 import MatchesDirectoryView from './components/MatchesDirectoryView.jsx';
+import SeriesView from './components/SeriesView.jsx';
 import LiveMatchCrexView from './components/LiveMatchCrexView.jsx';
 import PredictionsPanel from './components/PredictionsPanel.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
@@ -38,7 +39,8 @@ export default function App() {
     try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
   }, [theme]);
 
-  // Bottom dock section: 'matches' | 'live' | 'predict' | 'ask' | 'hub'
+  // Bottom dock section (EXACTLY 3 options): 'matches' | 'series' | 'hub'
+  // Secondary/opened screens: 'live' | 'predict' | 'ask'
   const [section, setSection] = useState('matches');
   // Matches directory sub-tab: 'live' | 'for_you' | 'upcoming' | 'finished'
   const [dirTab, setDirTab] = useState('for_you');
@@ -125,12 +127,51 @@ export default function App() {
     return () => clearInterval(t);
   }, [fetchWorldMatches]);
 
+  // Low-latency real-match WebSocket push (beats TV telecast!) + visibility-aware fallback poll
   useEffect(() => {
     if (!selectedRealId || section !== 'live' || activeKind !== 'real') return undefined;
     fetchRealMatchDetail(selectedRealId, false);
-    const t = setInterval(() => fetchRealMatchDetail(selectedRealId, false), 8_000);
-    return () => clearInterval(t);
-  }, [section, activeKind, selectedRealId, fetchRealMatchDetail]);
+
+    let ws = null;
+    try {
+      const customWs = (import.meta.env.VITE_WS_URL || '').replace(/\/$/, '');
+      const customApi = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+      const wsBase = customWs
+        ? customWs
+        : customApi
+        ? customApi.replace(/^http/i, 'ws')
+        : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+      ws = new WebSocket(`${wsBase}/ws?matchId=${encodeURIComponent(`real:${selectedRealId}`)}`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if ((msg.type === 'real_match_snapshot' || msg.type === 'real_match_update') && msg.match) {
+            setRealDetail(msg.match);
+            setLastPollMs(Date.now());
+            setLastPollSec(0);
+            if (msg.type === 'real_match_update' && msg.delta?.ballEvent) {
+              const s = msg.match.activeInnings;
+              showToast(`${s ? `${s.battingShort} ${s.runs}-${s.wickets}` : ''} · ${msg.delta.ballEvent}`, 2500);
+            }
+          }
+        } catch { /* ignore */ }
+      };
+    } catch { /* fallback polling handles serverless */ }
+
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchRealMatchDetail(selectedRealId, false);
+      }
+    }, 4_000);
+
+    return () => {
+      clearInterval(t);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, [section, activeKind, selectedRealId, fetchRealMatchDetail, showToast]);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -262,7 +303,7 @@ export default function App() {
           </button>
 
           <div className="crex-topbar-right">
-            {section === 'matches' && (
+            {(section === 'matches' || section === 'series') && (
               <label className="crex-search-pill">
                 <Search size={14} aria-hidden="true" />
                 <input
@@ -368,6 +409,16 @@ export default function App() {
 
       {/* MAIN CONTENT */}
       <main id="main-content" className="crex-main">
+        {section === 'series' && (
+          <SeriesView
+            worldData={worldData}
+            simMatches={simMatches}
+            searchQuery={searchQuery}
+            onSelectRealMatch={openRealMatch}
+            onSelectSimMatch={openSimMatch}
+          />
+        )}
+
         {section === 'matches' && (
           <MatchesDirectoryView
             worldData={worldData}
@@ -435,11 +486,13 @@ export default function App() {
             pushAlerts={pushAlerts}
             onAction={() => refreshScorecardDetail(matchId)}
             onRequireAuth={() => setAuthModalOpen(true)}
+            onOpenPredict={() => setSection('predict')}
+            onOpenAsk={() => setSection('ask')}
           />
         )}
       </main>
 
-      {/* FLOATING "DISCUSS" PILL (Screenshot 2 exact signature!) */}
+      {/* FLOATING "DISCUSS" PILL */}
       <button type="button" className="discuss-fab" onClick={() => setDiscussOpen(true)} aria-label="Open fan chat discussion">
         <MessageSquare size={17} />
         <span>Discuss</span>
@@ -469,27 +522,25 @@ export default function App() {
         </div>
       )}
 
-      {/* BOTTOM CAPSULE NAVIGATION DOCK (Screenshot 1 exact signature!) */}
+      {/* BOTTOM NAVIGATION BAR — EXACTLY 3 OPTIONS: Matches, Series, Hub */}
       <nav className="crex-bottom-nav" aria-label="Main navigation">
         <div className="crex-bottom-inner">
           {[
-            { id: 'matches', label: 'Matches', icon: Home },
-            { id: 'live', label: 'Live', icon: Trophy, dot: true },
-            { id: 'predict', label: 'Predict', icon: Target },
-            { id: 'ask', label: 'Ask AI', icon: Sparkles },
+            { id: 'matches', label: 'Matches', icon: Home, dot: liveCount > 0 },
+            { id: 'series', label: 'Series', icon: Trophy },
             { id: 'hub', label: 'Hub', icon: Gauge }
           ].map((item) => {
             const Icon = item.icon;
-            const active = section === item.id;
+            const active =
+              section === item.id ||
+              (item.id === 'matches' && section === 'live') ||
+              (item.id === 'hub' && (section === 'predict' || section === 'ask'));
             return (
               <button
                 key={item.id}
                 type="button"
                 className={`crex-dock-btn ${active ? 'active' : ''}`}
-                onClick={() => {
-                  if (item.id === 'live' && !selectedRealId) setActiveKind('sim');
-                  setSection(item.id);
-                }}
+                onClick={() => setSection(item.id)}
               >
                 <span className="crex-dock-icon">
                   <Icon size={18} />
