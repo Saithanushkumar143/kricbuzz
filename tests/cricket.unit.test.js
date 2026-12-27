@@ -14,6 +14,7 @@ import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } fro
 import {
   buildRssFallbackDetail,
   computeMatchDelta,
+  extractCricbuzzWinProbability,
   parseCricinfoRss,
   parseEspnSummaryDetail
 } from '../server/worldMatches.js';
@@ -326,5 +327,71 @@ describe('Viewer pattern analysis & For You recommendations', () => {
     });
     assert.equal(paused.enabled, false);
     assert.equal(paused.recommendedMatches.length, 0);
+  });
+});
+
+describe('Isolated internet match prediction & real-match AI service', () => {
+  it('extracts and aligns isolated Cricbuzz winProbability per matchId', () => {
+    const html = String.raw`...\"winProbability\":{\"matchId\":151239,\"drawTiePercent\":20,\"team1\":{\"id\":4,\"percent\":31,\"name\":\"Australia\",\"shortName\":\"AUS\"},\"team2\":{\"id\":13,\"percent\":49,\"name\":\"New Zealand\",\"shortName\":\"NZ\"}}...`;
+    const pred = extractCricbuzzWinProbability(
+      html,
+      { name: 'New Zealand', short: 'NZ' },
+      { name: 'Australia', short: 'AUS' },
+      '1528713',
+      'https://www.cricbuzz.com/live-cricket-scores/151239/aus-vs-nz'
+    );
+    assert.ok(pred);
+    assert.equal(pred.available, true);
+    assert.equal(pred.matchId, '1528713');
+    // Swapped order aligned to match team1=NZ (49%), team2=AUS (31%)
+    assert.equal(pred.team1Short, 'NZ');
+    assert.equal(pred.team1Pct, 49);
+    assert.equal(pred.team2Short, 'AUS');
+    assert.equal(pred.team2Pct, 31);
+    assert.equal(pred.drawPct, 20);
+    assert.equal(pred.favoriteTeam, 'NZ');
+    assert.equal(pred.source, 'Cricbuzz Live Predictor');
+  });
+
+  it('supports askRealMatch and generateRealBallCommentary with grounded guardrails', async () => {
+    const ai = createAIService();
+    const detail = {
+      id: '1528713',
+      title: 'Australia vs New Zealand',
+      status: 'Live',
+      activeInnings: {
+        battingTeam: 'New Zealand',
+        battingShort: 'NZ',
+        runs: 210,
+        wickets: 4,
+        overs: '42.0',
+        runRate: 5.0
+      },
+      innings: [],
+      commentary: [],
+      prediction: {
+        available: true,
+        matchId: '1528713',
+        team1Name: 'New Zealand',
+        team1Pct: 49,
+        team2Name: 'Australia',
+        team2Pct: 31,
+        drawPct: 20,
+        source: 'Cricbuzz Live Predictor'
+      }
+    };
+
+    const guarded = await ai.askRealMatch('What is the weather tomorrow?', detail, () => ({
+      answer: 'I cannot answer that from the live match data.',
+      refused: true
+    }));
+    assert.equal(guarded.refused, true);
+    assert.equal(guarded.source, 'guardrail');
+
+    const comm = await ai.generateRealBallCommentary(
+      { text: 'Starc to Williamson, FOUR through covers', oversActual: '42.1', event: 'four', runs: 4 },
+      { matchTitle: 'Australia vs New Zealand', battingShort: 'NZ', scoreLine: '214/4' }
+    );
+    assert.ok(comm.text.includes('FOUR'));
   });
 });

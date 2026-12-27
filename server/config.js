@@ -27,7 +27,7 @@ export const config = {
   redisUrl: process.env.REDIS_URL || '',
   aiProvider: (process.env.AI_PROVIDER || 'auto').toLowerCase(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
   groqApiKey: process.env.GROQ_API_KEY || '',
   groqModel: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
   openrouterApiKey: process.env.OPENROUTER_API_KEY || '',

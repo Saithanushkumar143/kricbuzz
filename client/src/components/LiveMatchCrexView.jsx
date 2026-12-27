@@ -221,18 +221,34 @@ export default function LiveMatchCrexView({
         ? 'Live'
         : 'Scheduled';
 
-    const winA =
-      a && !realDetail.limitedDetails
-        ? estimateWinProbability({
-            runs: a.runs,
-            wickets: a.wickets,
-            runRate: a.runRate,
-            target: a.target,
-            remainingBalls: a.remainingBalls,
-            requiredRunRate: a.requiredRunRate,
-            battingFirst: !a.target
-          })
-        : 50;
+    const pred = realDetail.prediction;
+    const hasInternetPrediction = Boolean(
+      pred?.available && String(pred.matchId || '') === String(realDetail.id || '')
+    );
+    const batShortCode = String(a?.battingShort || realDetail.team1.short || 'T1').toUpperCase();
+    const bowlShortCode = String(a?.bowlingShort || realDetail.team2.short || 'T2').toUpperCase();
+    let winA = 50;
+    let winB = 50;
+    let drawPct = 0;
+    if (hasInternetPrediction) {
+      const t1Short = String(pred.team1Short || '').toUpperCase();
+      const t2Short = String(pred.team2Short || '').toUpperCase();
+      const batMatchesT2 = t2Short && batShortCode === t2Short && batShortCode !== t1Short;
+      winA = batMatchesT2 ? Number(pred.team2Pct ?? 50) : Number(pred.team1Pct ?? 50);
+      winB = batMatchesT2 ? Number(pred.team1Pct ?? 50) : Number(pred.team2Pct ?? 50);
+      drawPct = Number(pred.drawPct || 0);
+    } else if (a && !realDetail.limitedDetails) {
+      winA = estimateWinProbability({
+        runs: a.runs,
+        wickets: a.wickets,
+        runRate: a.runRate,
+        target: a.target,
+        remainingBalls: a.remainingBalls,
+        requiredRunRate: a.requiredRunRate,
+        battingFirst: !a.target
+      });
+      winB = 100 - winA;
+    }
 
     // Chronological order (oldest -> current on the right) for horizontal swipe-left timeline
     const timelineOvers = recentOvers
@@ -313,7 +329,10 @@ export default function LiveMatchCrexView({
       timelineOvers,
       last5Overs,
       winPctA: winA,
-      winPctB: 100 - winA,
+      winPctB: winB,
+      drawPct,
+      predictionSource: hasInternetPrediction ? pred.source : 'Win estimate',
+      hasInternetPrediction,
       batters: batters.map((b) => ({
         name: b.name,
         isStriker: b.isStriker,
@@ -592,8 +611,8 @@ export default function LiveMatchCrexView({
                       <span className="crex-wp-code">{vm.batShort}</span>
                       <span className="crex-wp-pct">{vm.winPctA}%</span>
                     </div>
-                    <span className="crex-winprob-center">
-                      <Info size={13} aria-hidden="true" /> Win estimate
+                    <span className="crex-winprob-center" title={vm.hasInternetPrediction ? `Live internet prediction from ${vm.predictionSource}` : 'Estimated from live match state'}>
+                      <Info size={13} aria-hidden="true" /> {vm.predictionSource}{vm.drawPct > 0 ? ` · Draw ${vm.drawPct}%` : ''}
                     </span>
                     <div className="crex-wp-team" style={{ alignItems: 'flex-end' }}>
                       <span className="crex-wp-code">{vm.bowlShort}</span>
@@ -603,7 +622,7 @@ export default function LiveMatchCrexView({
                   <div
                     className="crex-wp-track-inline"
                     role="img"
-                    aria-label={`Win estimate: ${vm.batShort} ${vm.winPctA}%, ${vm.bowlShort} ${vm.winPctB}%`}
+                    aria-label={`${vm.predictionSource}: ${vm.batShort} ${vm.winPctA}%, ${vm.bowlShort} ${vm.winPctB}%${vm.drawPct > 0 ? `, Draw ${vm.drawPct}%` : ''}`}
                   >
                     <div className="crex-wp-fill-a" style={{ width: `${vm.winPctA}%` }} />
                     <div className="crex-wp-fill-b" style={{ width: `${vm.winPctB}%` }} />

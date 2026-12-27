@@ -55,7 +55,7 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
   const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
   const askRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
   const reactionRateLimiter = new SlidingWindowRateLimiter(15, 5_000);
-  const worldMatchesService = injectedWorldService || createWorldMatchesService();
+  const worldMatchesService = injectedWorldService || createWorldMatchesService({ ai });
 
   const pruneTimer = setInterval(() => {
     chatRateLimiter.prune();
@@ -210,7 +210,12 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     }
     try {
       const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh: false });
-      return res.json({ ...answerRealMatchQuestion(question, detail), source: detail.source, updatedAt: detail.updatedAt });
+      const qaResult = await ai.askRealMatch(question, detail, answerRealMatchQuestion);
+      return res.json({
+        ...qaResult,
+        feedSource: detail.source,
+        updatedAt: detail.updatedAt
+      });
     } catch (err) {
       return res.status(502).json({ error: `Unable to query live match data: ${err.message}` });
     }

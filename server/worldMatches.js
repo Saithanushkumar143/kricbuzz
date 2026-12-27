@@ -1,7 +1,120 @@
 import { config } from './config.js';
 
 const CRICINFO_RSS_URL = 'https://static.cricinfo.com/rss/livescores.xml';
+const CRICBUZZ_LIVE_SCORES_URL = 'https://www.cricbuzz.com/cricket-match/live-scores';
 const ESPN_SCOREPANEL_URL = 'https://site.api.espn.com/apis/site/v2/sports/cricket/scorepanel';
+const PREDICTION_CACHE_TTL_MS = 45_000;
+const CRICBUZZ_DIR_TTL_MS = 45_000;
+
+function normalizeTeamToken(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/\bwomen\b/g, 'w')
+    .replace(/\bsouth africa\b/g, 'rsa')
+    .replace(/\bnew zealand\b/g, 'nz')
+    .replace(/\bindia\b/g, 'ind')
+    .replace(/\baustralia\b/g, 'aus')
+    .replace(/\bengland\b/g, 'eng')
+    .replace(/\bsri lanka\b/g, 'sl')
+    .replace(/\bpakistan\b/g, 'pak')
+    .replace(/\bbangladesh\b/g, 'ban')
+    .replace(/\bwest indies\b/g, 'wi')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function teamMatchesCandidate(teamObj, cbTeam) {
+  if (!teamObj || !cbTeam) return false;
+  const targets = [teamObj.name, teamObj.short].map(normalizeTeamToken).filter(Boolean);
+  const candidates = [cbTeam.name, cbTeam.shortName].map(normalizeTeamToken).filter(Boolean);
+  for (const t of targets) {
+    for (const c of candidates) {
+      if (t === c || (t.length >= 3 && c.includes(t)) || (c.length >= 3 && t.includes(c))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function extractCricbuzzWinProbability(html, team1, team2, matchId, sourceUrl = '') {
+  if (!html || typeof html !== 'string') return null;
+  const unescaped = html.replace(/\\"/g, '"');
+  const idx = unescaped.indexOf('"winProbability":{');
+  if (idx === -1) return null;
+
+  const snippet = unescaped.slice(idx + '"winProbability":'.length, idx + 700);
+  const endIdx = snippet.indexOf('}}');
+  if (endIdx === -1) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(snippet.slice(0, endIdx + 2));
+  } catch {
+    return null;
+  }
+
+  const cb1 = parsed?.team1;
+  const cb2 = parsed?.team2;
+  if (!cb1 || !cb2) return null;
+  const pct1 = Number(cb1.percent);
+  const pct2 = Number(cb2.percent);
+  if (!Number.isFinite(pct1) || !Number.isFinite(pct2)) return null;
+
+  const swapOrder = teamMatchesCandidate(team1, cb2) && teamMatchesCandidate(team2, cb1);
+  const t1Pct = swapOrder ? pct2 : pct1;
+  const t2Pct = swapOrder ? pct1 : pct2;
+  const drawPct = Number.isFinite(Number(parsed?.drawTiePercent)) ? Number(parsed.drawTiePercent) : 0;
+
+  const t1Name = team1?.name || (swapOrder ? cb2.name : cb1.name) || 'Team 1';
+  const t1Short = team1?.short || (swapOrder ? cb2.shortName : cb1.shortName) || 'T1';
+  const t2Name = team2?.name || (swapOrder ? cb1.name : cb2.name) || 'Team 2';
+  const t2Short = team2?.short || (swapOrder ? cb1.shortName : cb2.shortName) || 'T2';
+
+  let favoriteTeam = 'Even';
+  if (t1Pct > t2Pct && t1Pct >= drawPct) favoriteTeam = t1Short;
+  else if (t2Pct > t1Pct && t2Pct >= drawPct) favoriteTeam = t2Short;
+  else if (drawPct > t1Pct && drawPct > t2Pct) favoriteTeam = 'Draw';
+
+  return {
+    available: true,
+    matchId: String(matchId),
+    team1Name: t1Name,
+    team1Short: t1Short,
+    team1Pct: Math.round(t1Pct),
+    team2Name: t2Name,
+    team2Short: t2Short,
+    team2Pct: Math.round(t2Pct),
+    drawPct: Math.round(drawPct),
+    favoriteTeam,
+    source: 'Cricbuzz Live Predictor',
+    sourceUrl: sourceUrl || CRICBUZZ_LIVE_SCORES_URL,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+export function extractEspnPrediction(summaryJson, team1, team2, matchId) {
+  const predictor = summaryJson?.predictor;
+  if (predictor && (Number.isFinite(Number(predictor.homeTeam?.gameProjection)) || Number.isFinite(Number(predictor.awayTeam?.gameProjection)))) {
+    const homePct = Math.round(Number(predictor.homeTeam?.gameProjection || 50));
+    const awayPct = Math.round(Number(predictor.awayTeam?.gameProjection || 100 - homePct));
+    const favoriteTeam = homePct >= awayPct ? (team1?.short || 'T1') : (team2?.short || 'T2');
+    return {
+      available: true,
+      matchId: String(matchId),
+      team1Name: team1?.name || 'Team 1',
+      team1Short: team1?.short || 'T1',
+      team1Pct: homePct,
+      team2Name: team2?.name || 'Team 2',
+      team2Short: team2?.short || 'T2',
+      team2Pct: awayPct,
+      drawPct: Math.max(0, 100 - homePct - awayPct),
+      favoriteTeam,
+      source: 'ESPN Match Predictor',
+      sourceUrl: '',
+      updatedAt: new Date().toISOString()
+    };
+  }
+  return null;
+}
 const ESPN_SUMMARY_URL = (seriesId, matchId) =>
   `https://site.api.espn.com/apis/site/v2/sports/cricket/${encodeURIComponent(seriesId)}/summary?event=${encodeURIComponent(matchId)}`;
 const ESPN_PLAYBYPLAY_URL = (seriesId, matchId, page = 1) =>
@@ -1452,7 +1565,7 @@ export function answerRealMatchQuestion(question, detail) {
   return { answer: `${detail.title}. ${allInn || `${a.battingTeam} ${a.runs}/${a.wickets}`}. ${detail.status}.`, refused: false };
 }
 
-export function createWorldMatchesService() {
+export function createWorldMatchesService({ ai = null } = {}) {
   let listCache = null;
   let listFetchedAt = 0;
   let listEtag = null;
@@ -1462,6 +1575,177 @@ export function createWorldMatchesService() {
 
   // Per-match conditional HTTP cache (ETag / If-None-Match / Last-Modified)
   const detailCache = new Map(); // id -> { data, fetchedAt, etag, lastModified, fingerprint }
+  // Strictly isolated per-match internet prediction cache
+  const predictionCache = new Map(); // id -> { prediction, fetchedAt }
+  // Per-ball Gemini commentary cache so polling never duplicates LLM calls
+  const aiCommentaryCache = new Map(); // cacheKey -> text
+  let cricbuzzDirCache = { fetchedAt: 0, entries: [] };
+
+  async function getCricbuzzDirectory() {
+    const now = Date.now();
+    if (cricbuzzDirCache.entries.length > 0 && now - cricbuzzDirCache.fetchedAt < CRICBUZZ_DIR_TTL_MS) {
+      return cricbuzzDirCache.entries;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(CRICBUZZ_LIVE_SCORES_URL, {
+        signal: controller.signal,
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' }
+      });
+      clearTimeout(timer);
+      if (!res.ok) return cricbuzzDirCache.entries;
+      const html = await res.text();
+      const seen = new Set();
+      const entries = [];
+      for (const m of html.matchAll(/\/live-cricket-scores\/(\d+)\/([a-z0-9-]+)/gi)) {
+        const path = m[0];
+        if (seen.has(path)) continue;
+        seen.add(path);
+        entries.push({
+          cbId: m[1],
+          slug: m[2].toLowerCase(),
+          url: `https://www.cricbuzz.com${path}`
+        });
+      }
+      cricbuzzDirCache = { fetchedAt: now, entries };
+      return entries;
+    } catch {
+      return cricbuzzDirCache.entries;
+    }
+  }
+
+  function findCricbuzzMatchUrl(entries, team1, team2) {
+    const t1Tokens = [team1?.name, team1?.short].map(normalizeTeamToken).filter((t) => t.length >= 2);
+    const t2Tokens = [team2?.name, team2?.short].map(normalizeTeamToken).filter((t) => t.length >= 2);
+    if (t1Tokens.length === 0 || t2Tokens.length === 0) return null;
+
+    for (const entry of entries) {
+      const slugNorm = entry.slug.replace(/[^a-z0-9]/g, '');
+      const hasT1 = t1Tokens.some((tok) => slugNorm.includes(tok));
+      const hasT2 = t2Tokens.some((tok) => slugNorm.includes(tok));
+      if (hasT1 && hasT2) return entry.url;
+    }
+    return null;
+  }
+
+  function getCachedPrediction(matchId) {
+    const id = String(matchId || '');
+    return predictionCache.get(id)?.prediction || null;
+  }
+
+  async function fetchIsolatedInternetPrediction(matchObj, { summaryJson = null } = {}) {
+    const id = String(matchObj?.id || '').replace(/[^0-9]/g, '');
+    if (!id) return null;
+    const now = Date.now();
+    const cached = predictionCache.get(id);
+    if (cached && now - cached.fetchedAt < PREDICTION_CACHE_TTL_MS) {
+      return cached.prediction;
+    }
+
+    const team1 = matchObj?.team1 || (Array.isArray(matchObj?.teamDetails) ? matchObj.teamDetails[0] : null);
+    const team2 = matchObj?.team2 || (Array.isArray(matchObj?.teamDetails) ? matchObj.teamDetails[1] : null);
+
+    // 1. Check ESPN summary predictor if already present
+    const espnPred = summaryJson ? extractEspnPrediction(summaryJson, team1, team2, id) : null;
+    if (espnPred) {
+      predictionCache.set(id, { prediction: espnPred, fetchedAt: now });
+      return espnPred;
+    }
+
+    // 2. Fetch isolated Cricbuzz live win probability for this specific matchId only
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const dir = await getCricbuzzDirectory();
+        const cbUrl = findCricbuzzMatchUrl(dir, team1, team2);
+        if (cbUrl) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3500);
+          const res = await fetch(cbUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' }
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const html = await res.text();
+            const extracted = extractCricbuzzWinProbability(html, team1, team2, id, cbUrl);
+            if (extracted) {
+              predictionCache.set(id, { prediction: extracted, fetchedAt: now });
+              return extracted;
+            }
+          }
+        }
+      } catch {
+        // Fall through cleanly
+      }
+    }
+
+    const unavailable = {
+      available: false,
+      matchId: id,
+      team1Name: team1?.name || 'Team 1',
+      team1Short: team1?.short || 'T1',
+      team2Name: team2?.name || 'Team 2',
+      team2Short: team2?.short || 'T2',
+      source: null,
+      reason: 'Live internet win probability is not published for this match yet.',
+      updatedAt: new Date().toISOString()
+    };
+    predictionCache.set(id, { prediction: unavailable, fetchedAt: now });
+    return unavailable;
+  }
+
+  async function enrichCommentaryWithAI(matchId, detail) {
+    if (!ai || typeof ai.generateRealBallCommentary !== 'function' || ai.getProviderName?.() === 'grounded') {
+      return detail;
+    }
+    const items = Array.isArray(detail?.commentary) ? detail.commentary : [];
+    if (items.length === 0) return detail;
+
+    const topItems = items.slice(0, 3);
+    const active = detail.activeInnings;
+    const context = {
+      matchTitle: detail.title,
+      battingShort: active?.battingShort || '',
+      scoreLine: active ? `${active.runs}/${active.wickets}` : '',
+      overs: active?.overs || ''
+    };
+
+    const tasks = topItems.map(async (item) => {
+      const key = `${matchId}:${item.id || item.oversActual}:${item.event}`;
+      if (aiCommentaryCache.has(key)) {
+        item.text = aiCommentaryCache.get(key);
+        item.aiSource = 'gemini';
+        return;
+      }
+      const res = await ai.generateRealBallCommentary(
+        {
+          text: item.text,
+          oversActual: item.oversActual,
+          event: item.event,
+          batsman: item.players,
+          bowler: ''
+        },
+        context
+      );
+      if (res?.text && res.source !== 'grounded') {
+        if (aiCommentaryCache.size > 400) {
+          const firstKey = aiCommentaryCache.keys().next().value;
+          if (firstKey) aiCommentaryCache.delete(firstKey);
+        }
+        aiCommentaryCache.set(key, res.text);
+        item.text = res.text;
+        item.aiSource = res.source;
+      }
+    });
+
+    // Non-blocking cap: never stall live score delivery beyond 1.6s
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise((resolve) => setTimeout(resolve, 1600))
+    ]);
+    return detail;
+  }
 
   const metrics = {
     polls: 0,
@@ -1547,9 +1831,15 @@ export function createWorldMatchesService() {
   function attachCachedLatestBalls(matches) {
     if (!Array.isArray(matches)) return matches;
     return matches.map((m) => {
-      const cached = detailCache.get(String(m.id || '').replace(/[^0-9]/g, ''))?.data;
-      if (cached?.latestBall) {
-        return { ...m, latestBall: cached.latestBall };
+      const id = String(m.id || '').replace(/[^0-9]/g, '');
+      const cached = detailCache.get(id)?.data;
+      const cachedPred = getCachedPrediction(id);
+      if (cached?.latestBall || cachedPred) {
+        return {
+          ...m,
+          ...(cached?.latestBall ? { latestBall: cached.latestBall } : {}),
+          ...(cachedPred ? { prediction: cachedPred } : {})
+        };
       }
       return m;
     });
@@ -1643,6 +1933,26 @@ export function createWorldMatchesService() {
     return detailCache.get(id)?.data || null;
   }
 
+  async function finalizeDetail(id, parsed, { summaryJson = null, cached = null, now = Date.now(), etag = null, lastModified = null } = {}) {
+    const [prediction] = await Promise.all([
+      fetchIsolatedInternetPrediction(parsed, { summaryJson }),
+      enrichCommentaryWithAI(id, parsed)
+    ]);
+    parsed.prediction = prediction;
+    const fingerprint = getMatchFingerprint(parsed);
+    if (cached?.fingerprint && cached.fingerprint !== fingerprint) {
+      metrics.lastChangeAt = new Date().toISOString();
+    }
+    detailCache.set(id, {
+      data: parsed,
+      fetchedAt: now,
+      etag,
+      lastModified,
+      fingerprint
+    });
+    return parsed;
+  }
+
   async function getMatchDetail(matchId, { forceRefresh = false } = {}) {
     const id = String(matchId || '').replace(/[^0-9]/g, '');
     if (!id) throw new Error('Invalid Cricinfo match ID');
@@ -1675,24 +1985,21 @@ export function createWorldMatchesService() {
       if (res.status === 304 && cached?.data) {
         metrics.hits304 += 1;
         cached.fetchedAt = now;
+        if (!cached.data.prediction) {
+          cached.data.prediction = await fetchIsolatedInternetPrediction(cached.data);
+        }
         return cached.data;
       }
 
       if (res.ok) {
         const raw = await res.json();
         const parsed = parseCricinfoMatchJson(id, raw);
-        const fingerprint = getMatchFingerprint(parsed);
-        if (cached?.fingerprint && cached.fingerprint !== fingerprint) {
-          metrics.lastChangeAt = new Date().toISOString();
-        }
-        detailCache.set(id, {
-          data: parsed,
-          fetchedAt: now,
+        return await finalizeDetail(id, parsed, {
+          cached,
+          now,
           etag: res.headers.get('etag') || null,
-          lastModified: res.headers.get('last-modified') || null,
-          fingerprint
+          lastModified: res.headers.get('last-modified') || null
         });
-        return parsed;
       }
     } catch {
       // Fall through to ESPN Summary API / RSS fallback
@@ -1736,18 +2043,7 @@ export function createWorldMatchesService() {
             }
           }
           const parsed = parseEspnSummaryDetail(id, sumJson, pbpItems);
-          const fingerprint = getMatchFingerprint(parsed);
-          if (cached?.fingerprint && cached.fingerprint !== fingerprint) {
-            metrics.lastChangeAt = new Date().toISOString();
-          }
-          detailCache.set(id, {
-            data: parsed,
-            fetchedAt: now,
-            etag: null,
-            lastModified: null,
-            fingerprint
-          });
-          return parsed;
+          return await finalizeDetail(id, parsed, { summaryJson: sumJson, cached, now });
         }
       }
     } catch {
@@ -1759,18 +2055,7 @@ export function createWorldMatchesService() {
     const item = (list.matches || []).find((m) => String(m.id) === id);
     if (item) {
       const fallback = buildRssFallbackDetail(item);
-      const fingerprint = getMatchFingerprint(fallback);
-      if (cached?.fingerprint && cached.fingerprint !== fingerprint) {
-        metrics.lastChangeAt = new Date().toISOString();
-      }
-      detailCache.set(id, {
-        data: fallback,
-        fetchedAt: now,
-        etag: null,
-        lastModified: null,
-        fingerprint
-      });
-      return fallback;
+      return await finalizeDetail(id, fallback, { cached, now });
     }
 
     if (cached?.data) return cached.data;

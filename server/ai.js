@@ -71,21 +71,27 @@ async function callLLM({ system, prompt, maxTokens = 160, temperature = 0.2, tim
 
   try {
     if (provider === 'gemini') {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiModel}:generateContent?key=${config.geminiApiKey}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { maxOutputTokens: maxTokens, temperature }
-        })
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      return text ? { text, source: 'gemini' } : null;
+      const candidateModels = [...new Set([config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+      for (const model of candidateModels) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.geminiApiKey}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: system }] },
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: maxTokens, temperature }
+          })
+        });
+        if (res.status === 404 || res.status === 400) continue;
+        if (!res.ok) return null;
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) return { text, source: 'gemini' };
+        return null;
+      }
+      return null;
     }
 
     const endpointMap = {
@@ -656,6 +662,141 @@ export function createAIService() {
 
       const grounded = buildGroundedAnswer(q, facts);
       return { ...grounded, source: 'grounded' };
+    },
+
+    async generateRealBallCommentary(ball, context = {}) {
+      const fallbackText =
+        String(ball?.text || '').trim() ||
+        `${ball?.bowler || 'Bowler'} to ${ball?.batsman || 'Batter'}, ${ball?.outcome || ball?.event || 'play'}.`;
+
+      const provider = detectActiveProvider();
+      if (provider === 'grounded') {
+        return { text: fallbackText, source: 'grounded' };
+      }
+
+      const compact = {
+        match: context.matchTitle || '',
+        team: context.battingShort || '',
+        score: context.scoreLine || '',
+        overs: ball?.oversActual || context.overs || '',
+        bowler: ball?.bowler || '',
+        batsman: ball?.batsman || '',
+        outcome: ball?.event || ball?.label || '',
+        runs: Number(ball?.runs || 0),
+        isWicket: Boolean(ball?.isWicket),
+        rawText: fallbackText
+      };
+
+      const res = await callLLM({
+        system:
+          'You are a crisp live cricket TV commentator. Rewrite the delivery event into one vivid 8-18 word commentary line using ONLY the names, score, overs, and outcome in the JSON. Never invent stats or numbers.',
+        prompt: JSON.stringify(compact),
+        maxTokens: 64,
+        temperature: 0.3,
+        timeoutMs: 2200
+      });
+
+      if (res?.text && verifyAnswerNumbers(res.text, compact).valid) {
+        return { text: res.text.trim(), source: res.source };
+      }
+      return { text: fallbackText, source: 'grounded' };
+    },
+
+    async askRealMatch(question, detail, fallbackFn) {
+      const q = String(question || '').trim();
+      if (!q) {
+        return {
+          answer: 'Ask any question about the live match — e.g., "Who is the top scorer?"',
+          refused: false,
+          source: 'grounded',
+          citations: []
+        };
+      }
+
+      for (const pat of OUT_OF_SCOPE_PATTERNS) {
+        if (pat.test(q)) {
+          const guarded = typeof fallbackFn === 'function' ? fallbackFn(q, detail) : { answer: 'I cannot answer that from the live match data.', refused: true };
+          return { ...guarded, source: 'guardrail' };
+        }
+      }
+
+      const active = detail?.activeInnings || null;
+      const facts = {
+        title: detail?.title || '',
+        status: detail?.status || '',
+        statusText: detail?.statusText || '',
+        venue: detail?.matchInfo?.venue || '',
+        toss: detail?.matchInfo?.toss || '',
+        team1: detail?.team1 ? { name: detail.team1.name, short: detail.team1.short, score: detail.team1.score } : null,
+        team2: detail?.team2 ? { name: detail.team2.name, short: detail.team2.short, score: detail.team2.score } : null,
+        activeInnings: active
+          ? {
+              battingTeam: active.battingTeam,
+              battingShort: active.battingShort,
+              runs: active.runs,
+              wickets: active.wickets,
+              overs: active.overs,
+              runRate: active.runRate,
+              target: active.target,
+              requiredRunRate: active.requiredRunRate,
+              remainingBalls: active.remainingBalls,
+              striker: active.striker,
+              nonStriker: active.nonStriker,
+              currentBowler: active.currentBowler
+            }
+          : null,
+        innings: (detail?.innings || []).map((inn) => ({
+          battingTeam: inn.battingTeam,
+          runs: inn.runs,
+          wickets: inn.wickets,
+          overs: inn.overs,
+          runRate: inn.runRate,
+          topBatters: (inn.batsmen || []).slice(0, 5),
+          topBowlers: (inn.bowlers || []).slice(0, 4)
+        })),
+        recentCommentary: (detail?.commentary || []).slice(0, 6).map((c) => ({
+          overs: c.oversActual,
+          event: c.event,
+          text: c.text
+        })),
+        prediction: detail?.prediction?.available
+          ? {
+              team1: detail.prediction.team1Name,
+              team1Pct: detail.prediction.team1Pct,
+              team2: detail.prediction.team2Name,
+              team2Pct: detail.prediction.team2Pct,
+              drawPct: detail.prediction.drawPct,
+              source: detail.prediction.source
+            }
+          : null
+      };
+
+      const provider = detectActiveProvider();
+      if (provider !== 'grounded') {
+        const res = await callLLM({
+          system:
+            'You are Krikbuzz Live Analyst. Answer the user question using ONLY the verified live match JSON provided. Rules: (1) NEVER invent, extrapolate, or guess any stat or number. (2) Every number in your answer MUST appear in the JSON. (3) If the JSON does not contain the answer, reply: "I cannot answer that from the live match data." (4) Keep it concise (1-3 sentences).',
+          prompt: `Live Match JSON:\n${JSON.stringify(facts)}\n\nQuestion: ${q}`,
+          maxTokens: 180,
+          temperature: 0.1,
+          timeoutMs: 4500
+        });
+
+        if (res?.text && verifyAnswerNumbers(res.text, facts).valid) {
+          const refused = /cannot answer|not in the live|don't have that/i.test(res.text);
+          return {
+            answer: res.text.trim(),
+            refused,
+            source: res.source,
+            citations: ['live_match_feed']
+          };
+        }
+      }
+
+      const fallback = typeof fallbackFn === 'function'
+        ? fallbackFn(q, detail)
+        : { answer: 'I cannot answer that from the live match data.', refused: true, citations: [] };
+      return { ...fallback, source: fallback.source || 'grounded' };
     },
 
     async generateInningsSummary(inningsData) {
