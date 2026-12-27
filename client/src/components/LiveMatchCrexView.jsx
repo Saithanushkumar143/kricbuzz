@@ -372,7 +372,7 @@ export default function LiveMatchCrexView({
     if (el) {
       el.scrollLeft = el.scrollWidth;
     }
-  }, [subTab, realDetail?.matchId, vm?.timelineOvers?.length, vm?.overBalls?.length]);
+  }, [subTab, realDetail?.matchId]);
 
   if (realLoading && !realDetail) {
     return (
@@ -413,7 +413,15 @@ export default function LiveMatchCrexView({
                 style={{ width: 28, height: 28, fontSize: '0.7rem' }}
                 aria-label={c.isWicket ? 'Wicket' : c.isSix ? 'Six' : c.isFour ? 'Four' : c.event || 'Dot ball'}
               >
-                {c.isWicket ? 'W' : c.isSix ? '6' : c.isFour ? '4' : c.event?.replace(/\s*runs?|\s*run/i, '').slice(0, 2) || '•'}
+                {c.isWicket
+                  ? 'W'
+                  : c.isSix
+                  ? '6'
+                  : c.isFour
+                  ? '4'
+                  : /^no\s*run$/i.test(c.event || '')
+                  ? '•'
+                  : c.event?.replace(/\s*runs?|\s*run/i, '').trim().slice(0, 3) || '•'}
               </span>
               <span className="feed-over tabular">{c.oversActual}</span>
             </div>

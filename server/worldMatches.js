@@ -935,12 +935,33 @@ function statMapFromCategories(statistics) {
 
 function normalizePbpBallChip(item) {
   const ov = item?.over || {};
-  const isWicket = Number(ov.wickets || 0) > 0 || /\bOUT\b/i.test(item?.playType?.description || '');
-  const isWide = Number(ov.wide || 0) > 0;
-  const isNoBall = Number(ov.noBall || 0) > 0;
-  const isLegBye = Number(ov.legByes || 0) > 0;
-  const isBye = Number(ov.byes || 0) > 0;
-  const runs = Number(ov.runs ?? item?.scoreValue ?? 0);
+  const playDesc = String(item?.playType?.description || '').trim().toLowerCase();
+  const shortText = String(item?.shortText || '');
+  // Note: ov.runs and ov.wickets in ESPN playbyplay are OVER TOTALS, not per-ball values!
+  // Always derive per-ball outcome from playType.description, shortText, and item.scoreValue.
+  const isWicket =
+    playDesc === 'out' ||
+    /\bouts?\b/i.test(playDesc) ||
+    /,\s*OUT\b/i.test(shortText);
+  const isWide = playDesc === 'wide' || /\bwide\b/i.test(playDesc);
+  const isNoBall = playDesc === 'no ball' || playDesc === 'noball' || /\bno\s*ball\b/i.test(playDesc);
+  const isLegBye = playDesc === 'leg bye' || playDesc === 'legbye' || /\bleg\s*bye\b/i.test(playDesc);
+  const isBye = !isLegBye && (playDesc === 'bye' || /\bbye\b/i.test(playDesc));
+  const rawScore = Number(item?.scoreValue ?? 0);
+  const runs =
+    playDesc === 'six'
+      ? rawScore || 6
+      : playDesc === 'four'
+      ? rawScore || 4
+      : playDesc === 'no run'
+      ? 0
+      : Number.isFinite(rawScore)
+      ? rawScore
+      : 0;
+
+  const isSix = !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && (playDesc === 'six' || runs === 6);
+  const isFour = !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && (playDesc === 'four' || runs === 4);
+
   const label = isWicket
     ? 'W'
     : isWide
@@ -958,10 +979,11 @@ function normalizePbpBallChip(item) {
   return {
     over: Number(ov.number || 0),
     ballNum: Number(ov.ball || 0),
+    runs,
     label,
     isWicket,
-    isSix: !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && runs === 6,
-    isFour: !isWicket && !isWide && !isNoBall && !isLegBye && !isBye && runs === 4,
+    isSix,
+    isFour,
     isWide,
     isNoBall,
     isLegBye,
@@ -1132,25 +1154,40 @@ export function parseEspnSummaryDetail(matchId, summary, pbpItems = []) {
   const commentary = [...(Array.isArray(pbpItems) ? pbpItems : [])]
     .reverse()
     .map((it, idx) => {
-      const ev = String(it?.playType?.description || '').trim();
+      const chip = normalizePbpBallChip(it);
       const shortText = String(it?.shortText || '').trim();
       const players = shortText.includes(',') ? shortText.split(',')[0].trim() : shortText;
       const text = stripHtml(it?.text || '');
-      const isWicket = Number(it?.over?.wickets || 0) > 0 || /\bOUT\b/i.test(ev);
-      const runs = Number(it?.over?.runs ?? it?.scoreValue ?? 0);
+      const event = chip.isWicket
+        ? 'OUT'
+        : chip.isSix
+        ? 'SIX'
+        : chip.isFour
+        ? 'FOUR'
+        : chip.isWide
+        ? (chip.runs > 1 ? `${chip.runs} wides` : '1 wide')
+        : chip.isNoBall
+        ? (chip.runs > 1 ? `${chip.runs} no balls` : '1 no ball')
+        : chip.isLegBye
+        ? `${chip.runs || 1} leg bye`
+        : chip.isBye
+        ? `${chip.runs || 1} bye`
+        : chip.runs === 0
+        ? 'no run'
+        : `${chip.runs} run${chip.runs === 1 ? '' : 's'}`;
       return {
         id: String(it.id || `${it.period}-${it.sequence || idx}`),
         innings: Number(it.period || 1),
         over: Number(it?.over?.number || 0),
         oversActual: it?.over?.actual !== undefined ? String(it.over.actual) : '',
         players: players || `${team1.short} vs ${team2.short}`,
-        event: ev || (runs > 0 ? `${runs} run${runs === 1 ? '' : 's'}` : 'no run'),
-        dismissal: isWicket ? ev : '',
+        event,
+        dismissal: chip.isWicket ? String(it?.playType?.description || 'OUT').trim() : '',
         text,
         speedKph: '',
-        isWicket,
-        isSix: !isWicket && runs === 6,
-        isFour: !isWicket && runs === 4
+        isWicket: chip.isWicket,
+        isSix: chip.isSix,
+        isFour: chip.isFour
       };
     })
     .filter((c) => c.oversActual || c.text)

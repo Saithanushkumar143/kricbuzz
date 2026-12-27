@@ -73,6 +73,8 @@ export default function App() {
   const [worldData, setWorldData] = useState(null);
   const [worldLoading, setWorldLoading] = useState(true);
   const [selectedRealId, setSelectedRealId] = useState('');
+  const selectedRealIdRef = useRef('');
+  selectedRealIdRef.current = selectedRealId;
   const [realDetail, setRealDetail] = useState(null);
   const [realLoading, setRealLoading] = useState(false);
   const [realError, setRealError] = useState('');
@@ -187,19 +189,40 @@ export default function App() {
     }
   }, []);
 
-  const fetchRealMatchDetail = useCallback(async (id, force = false) => {
+  const fetchRealMatchDetail = useCallback(async (id, force = false, silent = false) => {
     if (!id) return;
-    setRealLoading(true);
+    if (!silent) setRealLoading(true);
     setRealError('');
     try {
       const res = await apiRequest(`/api/world-matches/${encodeURIComponent(id)}${force ? '?refresh=true' : ''}`);
-      setRealDetail(res.match);
+      if (selectedRealIdRef.current && String(selectedRealIdRef.current) !== String(id)) return;
+      const next = res.match;
+      if (next) {
+        setRealDetail((prev) => {
+          if (prev && prev.matchId === next.matchId && !prev.limitedDetails && next.limitedDetails) {
+            return prev;
+          }
+          if (
+            prev &&
+            prev.matchId === next.matchId &&
+            prev.status === next.status &&
+            prev.activeInnings?.runs === next.activeInnings?.runs &&
+            prev.activeInnings?.wickets === next.activeInnings?.wickets &&
+            prev.activeInnings?.overs === next.activeInnings?.overs &&
+            prev.commentary?.[0]?.id === next.commentary?.[0]?.id &&
+            prev.limitedDetails === next.limitedDetails
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      }
       setLastPollMs(Date.now());
       setLastPollSec(0);
     } catch (err) {
-      setRealError(err.message || 'Unable to fetch live match');
+      if (!silent) setRealError(err.message || 'Unable to fetch live match');
     } finally {
-      setRealLoading(false);
+      if (!silent) setRealLoading(false);
     }
   }, []);
 
@@ -212,48 +235,56 @@ export default function App() {
   // Low-latency WebSocket push for active real match + visibility-aware fallback poll
   useEffect(() => {
     if (!selectedRealId || section !== 'live') return undefined;
-    fetchRealMatchDetail(selectedRealId, false);
+    fetchRealMatchDetail(selectedRealId, false, false);
 
     let ws = null;
-    try {
-      const customWs = (import.meta.env.VITE_WS_URL || '').replace(/\/$/, '');
-      const customApi = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-      const wsBase = customWs
-        ? customWs
-        : customApi
-        ? customApi.replace(/^http/i, 'ws')
-        : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
-      ws = new WebSocket(`${wsBase}/ws?matchId=${encodeURIComponent(`real:${selectedRealId}`)}`);
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if ((msg.type === 'real_match_snapshot' || msg.type === 'real_match_update') && msg.match) {
-            setRealDetail(msg.match);
-            setLastPollMs(Date.now());
-            setLastPollSec(0);
-            if (msg.type === 'real_match_update' && msg.delta?.ballEvent) {
-              const s = msg.match.activeInnings;
-              const scoreLabel = s ? `${s.battingShort} ${s.runs}-${s.wickets} — ` : '';
-              showToast(`${scoreLabel}${msg.delta.ballEvent}`, 2500);
-              if (msg.delta.wicketDiff > 0) {
-                pushAlerts.notifyWicket({
-                  seq: Date.now(),
-                  scoreRuns: s?.runs ?? 0,
-                  scoreWickets: s?.wickets ?? 0,
-                  oversDisplay: s?.overs || '',
-                  batter: s?.battingTeam || 'Wicket',
-                  description: msg.match.status || 'Wicket fell!'
-                });
+    const customWs = (import.meta.env.VITE_WS_URL || '').replace(/\/$/, '');
+    const customApi = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+    const isVercelStatic = typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app') && !customWs;
+    if (!isVercelStatic) {
+      try {
+        const wsBase = customWs
+          ? customWs
+          : customApi
+          ? customApi.replace(/^http/i, 'ws')
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+        ws = new WebSocket(`${wsBase}/ws?matchId=${encodeURIComponent(`real:${selectedRealId}`)}`);
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if ((msg.type === 'real_match_snapshot' || msg.type === 'real_match_update') && msg.match) {
+              setRealDetail((prev) => {
+                if (prev && prev.matchId === msg.match.matchId && !prev.limitedDetails && msg.match.limitedDetails) {
+                  return prev;
+                }
+                return msg.match;
+              });
+              setLastPollMs(Date.now());
+              setLastPollSec(0);
+              if (msg.type === 'real_match_update' && msg.delta?.ballEvent) {
+                const s = msg.match.activeInnings;
+                const scoreLabel = s ? `${s.battingShort} ${s.runs}-${s.wickets} — ` : '';
+                showToast(`${scoreLabel}${msg.delta.ballEvent}`, 2500);
+                if (msg.delta.wicketDiff > 0) {
+                  pushAlerts.notifyWicket({
+                    seq: Date.now(),
+                    scoreRuns: s?.runs ?? 0,
+                    scoreWickets: s?.wickets ?? 0,
+                    oversDisplay: s?.overs || '',
+                    batter: s?.battingTeam || 'Wicket',
+                    description: msg.match.status || 'Wicket fell!'
+                  });
+                }
               }
             }
-          }
-        } catch { /* ignore */ }
-      };
-    } catch { /* fallback polling handles serverless */ }
+          } catch { /* ignore */ }
+        };
+      } catch { /* fallback polling handles serverless */ }
+    }
 
     const t = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        fetchRealMatchDetail(selectedRealId, false);
+        fetchRealMatchDetail(selectedRealId, false, true);
       }
     }, 4_000);
 

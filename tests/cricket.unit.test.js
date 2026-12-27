@@ -11,7 +11,12 @@ import {
 } from '../server/cricket.js';
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
-import { buildRssFallbackDetail, computeMatchDelta, parseCricinfoRss } from '../server/worldMatches.js';
+import {
+  buildRssFallbackDetail,
+  computeMatchDelta,
+  parseCricinfoRss,
+  parseEspnSummaryDetail
+} from '../server/worldMatches.js';
 import {
   analyzeViewerPatterns,
   applyMatchViewToState,
@@ -220,6 +225,50 @@ describe('World cricket RSS parser', () => {
     assert.equal(computeMatchDelta(prev, same).changed, false);
     assert.equal(computeMatchDelta(prev, four).ballEvent, 'FOUR!');
     assert.equal(computeMatchDelta(four, wkt).ballEvent, 'WICKET!');
+  });
+
+  it('derives per-ball runs and wickets from scoreValue/playType rather than over totals in ESPN summary', () => {
+    const summary = {
+      header: {
+        competitions: [
+          {
+            description: 'Elite, Group B',
+            status: { type: { state: 'in', description: 'Live' } },
+            competitors: [
+              {
+                order: 1,
+                team: { id: '1', displayName: 'Jharkhand', abbreviation: 'JHK' },
+                linescores: [{ period: 1, runs: 119, wickets: 2, isBatting: true, statistics: { categories: [{ stats: [{ name: 'overs', displayValue: '23.0' }] }] } }]
+              },
+              {
+                order: 2,
+                team: { id: '2', displayName: 'Hyderabad', abbreviation: 'HYD' },
+                linescores: []
+              }
+            ]
+          }
+        ]
+      },
+      rosters: []
+    };
+    // Every item carries over.runs=7 (over total) and over.wickets=1 (over total)
+    const pbpItems = [
+      { id: '1', period: 1, scoreValue: 1, playType: { description: 'run' }, shortText: 'Ashwin to Singh, 1 run', over: { number: 23, ball: 1, actual: 22.1, runs: 7, wickets: 1 } },
+      { id: '2', period: 1, scoreValue: 4, playType: { description: 'four' }, shortText: 'Ashwin to Kushagra, FOUR', over: { number: 23, ball: 2, actual: 22.2, runs: 7, wickets: 1 } },
+      { id: '3', period: 1, scoreValue: 0, playType: { description: 'no run' }, shortText: 'Ashwin to Kushagra, no run', over: { number: 23, ball: 3, actual: 22.3, runs: 7, wickets: 1 } },
+      { id: '4', period: 1, scoreValue: 0, playType: { description: 'out' }, shortText: 'Ashwin to Kushagra, OUT', over: { number: 23, ball: 4, actual: 22.4, runs: 7, wickets: 1 } },
+      { id: '5', period: 1, scoreValue: 1, playType: { description: 'wide' }, shortText: 'Ashwin to Singh, 1 wide', over: { number: 23, ball: 5, actual: 22.4, runs: 7, wickets: 1, wide: 1 } },
+      { id: '6', period: 1, scoreValue: 1, playType: { description: 'run' }, shortText: 'Ashwin to Singh, 1 run', over: { number: 23, ball: 6, actual: 22.5, runs: 7, wickets: 1 } }
+    ];
+
+    const detail = parseEspnSummaryDetail('1546910', summary, pbpItems);
+    const ov23 = detail.recentOvers.find((o) => o.over === 23);
+    assert.ok(ov23);
+    assert.deepEqual(ov23.balls.map((b) => b.label), ['1', '4', '•', 'W', 'WD', '1']);
+    assert.equal(ov23.balls[0].isWicket, false);
+    assert.equal(ov23.balls[1].isFour, true);
+    assert.equal(ov23.balls[3].isWicket, true);
+    assert.equal(detail.commentary[0].event, '1 run');
   });
 });
 
