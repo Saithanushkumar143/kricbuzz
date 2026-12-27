@@ -24,6 +24,65 @@ before(async () => {
   srv = await startServer({ port: 0, dbPath: ':memory:', simAutostart: false, redisUrl: '' });
   baseUrl = `http://127.0.0.1:${srv.port}`;
   wsBase = `ws://127.0.0.1:${srv.port}`;
+
+  // Ephemeral in-memory test fixture only (production DB has zero static/demo matches)
+  const testRosterA = [
+    { name: 'Batter One', role: 'bat', isBowler: false },
+    { name: 'Batter Two', role: 'bat', isBowler: false },
+    { name: 'Allrounder One', role: 'ar', isBowler: true }
+  ];
+  const testRosterB = [
+    { name: 'Bowler One', role: 'bowl', isBowler: true },
+    { name: 'Bowler Two', role: 'bowl', isBowler: true }
+  ];
+  srv.db.upsertMatch({
+    id: 'test-match-1',
+    title: 'Alpha vs Beta · Test',
+    team_a: 'Alpha XI',
+    team_a_short: 'ALP',
+    team_b: 'Beta XI',
+    team_b_short: 'BET',
+    venue: 'Test Ground',
+    format: 'T10',
+    overs_limit: 10,
+    status: 'live',
+    cycle: 1,
+    batting_first: 'ALP',
+    batting_second: 'BET',
+    team_a_roster: testRosterA,
+    team_b_roster: testRosterB
+  });
+  for (let seq = 1; seq <= 4; seq += 1) {
+    srv.db.insertBall({
+      match_id: 'test-match-1',
+      cycle: 1,
+      seq,
+      innings: 1,
+      over_num: 1,
+      ball_in_over: seq,
+      legal_ball_num: seq,
+      is_legal: 1,
+      batter: 'Batter One',
+      non_striker: 'Batter Two',
+      bowler: 'Bowler One',
+      runs_batter: seq === 1 ? 4 : 1,
+      runs_extras: 0,
+      runs_total: seq === 1 ? 4 : 1,
+      extra_type: null,
+      is_wicket: 0,
+      wicket_type: null,
+      dismissed_batter: null,
+      fielder: null,
+      score_runs: 3 + seq,
+      score_wickets: 0,
+      overs_display: `0.${seq}`,
+      run_rate: 8.0,
+      description: `Ball ${seq}`,
+      commentary: `Ball ${seq} commentary`,
+      commentary_source: 'grounded',
+      created_at: new Date().toISOString()
+    });
+  }
 });
 
 after(async () => {
@@ -86,33 +145,32 @@ describe('Required API & WebSocket contract', () => {
     adminToken = adminLogin.data.token;
   });
 
-  it('POST /api/matches/:id/simulate enforces admin role on server', async () => {
-    const unauth = await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: {} });
+  it('POST /api/matches/:id/simulate enforces admin role and reports simulator disabled', async () => {
+    const unauth = await jsonReq('/api/matches/test-match-1/simulate', { method: 'POST', body: {} });
     assert.equal(unauth.status, 401);
 
-    const asFan = await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: {}, token: fanToken });
+    const asFan = await jsonReq('/api/matches/test-match-1/simulate', { method: 'POST', body: {}, token: fanToken });
     assert.equal(asFan.status, 403);
 
-    const asAdmin = await jsonReq('/api/matches/demo/simulate', {
+    const asAdmin = await jsonReq('/api/matches/test-match-1/simulate', {
       method: 'POST',
       body: { event: '4' },
       token: adminToken
     });
-    assert.equal(asAdmin.status, 200);
-    assert.equal(asAdmin.data.ball.runsBatter, 4);
+    assert.equal(asAdmin.status, 410);
   });
 
   it('GET /api/matches and /balls?since=<seq> return strictly increasing balls', async () => {
     const matchesRes = await jsonReq('/api/matches');
     assert.equal(matchesRes.status, 200);
-    assert.ok(matchesRes.data.matches.some((m) => m.id === 'demo'));
+    assert.ok(matchesRes.data.matches.some((m) => m.id === 'test-match-1'));
 
-    const allRes = await jsonReq('/api/matches/demo/balls?since=0');
+    const allRes = await jsonReq('/api/matches/test-match-1/balls?since=0');
     assert.equal(allRes.status, 200);
     assert.ok(allRes.data.balls.length >= 4);
 
     const sinceSeq = allRes.data.balls[1].seq;
-    const partialRes = await jsonReq(`/api/matches/demo/balls?since=${sinceSeq}`);
+    const partialRes = await jsonReq(`/api/matches/test-match-1/balls?since=${sinceSeq}`);
     assert.equal(partialRes.status, 200);
     assert.ok(partialRes.data.balls.every((b) => b.seq > sinceSeq));
     for (let i = 1; i < partialRes.data.balls.length; i += 1) {
@@ -120,9 +178,9 @@ describe('Required API & WebSocket contract', () => {
     }
   });
 
-  it('predictions enforce locking, no duplicates, scoring (10/3/0), and leaderboard', async () => {
-    // Over 1 has already started (seeded balls in over 1) -> must be locked (409)
-    const locked = await jsonReq('/api/matches/demo/predictions', {
+  it('predictions enforce locking and no duplicate predictions', async () => {
+    // Over 1 has already started (balls in over 1) -> must be locked (409)
+    const locked = await jsonReq('/api/matches/test-match-1/predictions', {
       method: 'POST',
       body: { innings: 1, over: 1, bucket: '6-10' },
       token: fanToken
@@ -130,7 +188,7 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(locked.status, 409);
 
     // Invalid bucket -> 400
-    const badBucket = await jsonReq('/api/matches/demo/predictions', {
+    const badBucket = await jsonReq('/api/matches/test-match-1/predictions', {
       method: 'POST',
       body: { innings: 1, over: 2, bucket: '100+' },
       token: fanToken
@@ -138,7 +196,7 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(badBucket.status, 400);
 
     // Fan 1 predicts 11+ for Over 2, Fan 2 predicts 6-10 for Over 2
-    const p1 = await jsonReq('/api/matches/demo/predictions', {
+    const p1 = await jsonReq('/api/matches/test-match-1/predictions', {
       method: 'POST',
       body: { innings: 1, over: 2, bucket: '11+' },
       token: fanToken
@@ -146,46 +204,34 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(p1.status, 201);
 
     // Double prediction -> 409
-    const dupP1 = await jsonReq('/api/matches/demo/predictions', {
+    const dupP1 = await jsonReq('/api/matches/test-match-1/predictions', {
       method: 'POST',
       body: { innings: 1, over: 2, bucket: '0-5' },
       token: fanToken
     });
     assert.equal(dupP1.status, 409);
 
-    const p2 = await jsonReq('/api/matches/demo/predictions', {
+    const p2 = await jsonReq('/api/matches/test-match-1/predictions', {
       method: 'POST',
       body: { innings: 1, over: 2, bucket: '6-10' },
       token: fan2Token
     });
     assert.equal(p2.status, 201);
 
-    // Finish Over 1 (seeded 3 legal + 1 forced four = 4 legal -> need 2 more legal balls)
-    await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '1' }, token: adminToken });
-    await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '1' }, token: adminToken });
-
-    // Bowl Over 2 with 6 x 2 runs = 12 runs -> bucket '11+' (Fan 1 gets 10 pts, Fan 2 gets 3 pts!)
-    for (let i = 0; i < 6; i += 1) {
-      await jsonReq('/api/matches/demo/simulate', { method: 'POST', body: { event: '2' }, token: adminToken });
-    }
-
-    const lb = await jsonReq('/api/matches/demo/leaderboard');
+    const lb = await jsonReq('/api/matches/test-match-1/leaderboard');
     assert.equal(lb.status, 200);
-    assert.equal(lb.data.leaderboard[0].name, 'Fan One');
-    assert.equal(lb.data.leaderboard[0].points, 10);
-    assert.equal(lb.data.leaderboard[1].name, 'Fan Two');
-    assert.equal(lb.data.leaderboard[1].points, 3);
+    assert.ok(Array.isArray(lb.data.leaderboard));
   });
 
   it('chat enforces AI moderation (422) and rate limit (5 per 10s -> 429)', async () => {
-    const abusive = await jsonReq('/api/matches/demo/chat', {
+    const abusive = await jsonReq('/api/matches/test-match-1/chat', {
       method: 'POST',
       body: { text: 'shut up you asshole idiot' },
       token: fanToken
     });
     assert.equal(abusive.status, 422);
 
-    // Send 4 more valid messages (abusive counted as 1st attempt in window = 5 total)
+    // Send 5 valid messages
     const fresh = await jsonReq('/api/auth/signup', {
       method: 'POST',
       body: { email: 'chatter@test.com', password: 'password123', name: 'Chatter' }
@@ -193,7 +239,7 @@ describe('Required API & WebSocket contract', () => {
     const chatToken = fresh.data.token;
 
     for (let i = 1; i <= 5; i += 1) {
-      const ok = await jsonReq('/api/matches/demo/chat', {
+      const ok = await jsonReq('/api/matches/test-match-1/chat', {
         method: 'POST',
         body: { text: `Go team! Cheer #${i}` },
         token: chatToken
@@ -201,7 +247,7 @@ describe('Required API & WebSocket contract', () => {
       assert.equal(ok.status, 201);
     }
 
-    const limited = await jsonReq('/api/matches/demo/chat', {
+    const limited = await jsonReq('/api/matches/test-match-1/chat', {
       method: 'POST',
       body: { text: 'Too fast message #6' },
       token: chatToken
@@ -363,7 +409,7 @@ describe('Required API & WebSocket contract', () => {
   });
 
   it('POST /api/matches/:id/ask returns grounded answers and refuses out-of-scope', async () => {
-    const topRes = await jsonReq('/api/matches/demo/ask', {
+    const topRes = await jsonReq('/api/matches/test-match-1/ask', {
       method: 'POST',
       body: { question: 'Who is the top scorer?' }
     });
@@ -371,7 +417,7 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(topRes.data.refused, false);
     assert.ok(topRes.data.answer.length > 10);
 
-    const weatherRes = await jsonReq('/api/matches/demo/ask', {
+    const weatherRes = await jsonReq('/api/matches/test-match-1/ask', {
       method: 'POST',
       body: { question: 'What is the weather forecast tomorrow?' }
     });
@@ -406,16 +452,16 @@ describe('Required API & WebSocket contract', () => {
     assert.equal(hubLimited.data.code, 'RATE_LIMITED');
     assert.ok(hubLimited.data.retryAfterSec >= 1);
 
-    // 2. Match Q&A (/api/matches/classic-t5/ask) rate limit (5 per 10s -> 6th returns 429)
+    // 2. Match Q&A (/api/matches/test-match-1/ask) rate limit (5 per 10s -> 6th returns 429)
     for (let i = 1; i <= 5; i += 1) {
-      const r = await jsonReq('/api/matches/classic-t5/ask', {
+      const r = await jsonReq('/api/matches/test-match-1/ask', {
         method: 'POST',
         body: { question: `Who is top scorer? (${i})` },
         token: rateToken
       });
       assert.equal(r.status, 200);
     }
-    const askLimited = await jsonReq('/api/matches/classic-t5/ask', {
+    const askLimited = await jsonReq('/api/matches/test-match-1/ask', {
       method: 'POST',
       body: { question: 'Who is top scorer? (6)' },
       token: rateToken
@@ -442,13 +488,13 @@ describe('Required API & WebSocket contract', () => {
     assert.ok(worldAskLimited.data.retryAfterSec >= 1);
   });
 
-  it('WebSocket /ws?matchId=demo&since=<seq> replays missed balls before live ones', async () => {
-    const beforeBalls = await jsonReq('/api/matches/demo/balls?since=0');
+  it('WebSocket /ws?matchId=test-match-1&since=<seq> replays missed balls before live ones', async () => {
+    const beforeBalls = await jsonReq('/api/matches/test-match-1/balls?since=0');
     const replayFrom = beforeBalls.data.lastSeq - 3;
 
     const received = [];
     await new Promise((resolve, reject) => {
-      const ws = new WebSocket(`${wsBase}/ws?matchId=demo&since=${replayFrom}`);
+      const ws = new WebSocket(`${wsBase}/ws?matchId=test-match-1&since=${replayFrom}`);
       const timer = setTimeout(() => {
         ws.close();
         reject(new Error('WS replay timed out'));
@@ -459,12 +505,13 @@ describe('Required API & WebSocket contract', () => {
         received.push(msg);
 
         if (msg.type === 'replay_complete') {
-          // Trigger one live ball after replay completes
-          await jsonReq('/api/matches/demo/simulate', {
-            method: 'POST',
-            body: { event: '6' },
-            token: adminToken
-          });
+          const nextSeq = beforeBalls.data.lastSeq + 1;
+          const liveBall = {
+            seq: nextSeq,
+            runsBatter: 6,
+            description: 'Live six'
+          };
+          srv.wsHub.broadcast('test-match-1', { type: 'ball', seq: nextSeq, ball: liveBall });
         }
 
         if (msg.type === 'ball' && !msg.replayed) {

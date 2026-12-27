@@ -6,7 +6,6 @@ import { createDatabasePostgres } from './dbPostgres.js';
 import { createAIService } from './ai.js';
 import { createPubSub } from './pubsub.js';
 import { createWsHub } from './wsHub.js';
-import { createSimulator } from './simulator.js';
 import { createApp } from './app.js';
 import { createLiveStreamPoller, createWorldMatchesService } from './worldMatches.js';
 
@@ -52,8 +51,7 @@ export async function startServer(overrides = {}) {
   const server = http.createServer();
   const wsHub = createWsHub({ server, db, pubsub, worldMatchesService });
   const livePoller = createLiveStreamPoller({ worldMatchesService, wsHub, intervalMs: 2500 });
-  const simulator = createSimulator({ db, wsHub, ai });
-  const app = createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService, livePoller });
+  const app = createApp({ db, wsHub, ai, pubsub, worldMatchesService, livePoller });
 
   server.on('request', app);
 
@@ -63,7 +61,6 @@ export async function startServer(overrides = {}) {
   const networkUrls = getNetworkAddresses(actualPort);
 
   if (simAutostart) {
-    simulator.start();
     livePoller.start();
   }
 
@@ -76,7 +73,6 @@ export async function startServer(overrides = {}) {
   }
 
   async function stop() {
-    simulator.stop();
     livePoller.stop();
     wsHub.close();
     await pubsub.close();
@@ -84,7 +80,7 @@ export async function startServer(overrides = {}) {
     await db.close();
   }
 
-  return { server, host, port: actualPort, networkUrls, db, wsHub, simulator, ai, pubsub, stop };
+  return { server, host, port: actualPort, networkUrls, db, wsHub, ai, pubsub, stop };
 }
 
 const isMain = process.argv[1] && process.argv[1].endsWith('index.js');

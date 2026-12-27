@@ -484,8 +484,11 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
     });
   }));
 
-  // --- Admin Simulation Control (Required contract: admin only!) ---
+  // --- Admin Simulation Control ---
   app.post('/api/matches/:id/simulate', requireAuth, requireRole('admin'), asyncHandler(async (req, res) => {
+    if (!simulator) {
+      return res.status(410).json({ error: 'Static match simulator has been removed; live world matches only.' });
+    }
     const match = await db.getMatch(req.params.id);
     if (!match) return res.status(404).json({ error: 'Match not found' });
 

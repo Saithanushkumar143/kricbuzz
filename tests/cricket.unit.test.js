@@ -4,11 +4,20 @@ import {
   buildMatchFacts,
   calculateRunRate,
   computeScorecard,
-  DEFAULT_ROSTERS,
   formatOvers,
   getBucketForRuns,
   scorePrediction
 } from '../server/cricket.js';
+
+const TEST_ROSTER_A = [
+  { name: 'Batter One', role: 'bat', isBowler: false },
+  { name: 'Batter Two', role: 'bat', isBowler: false },
+  { name: 'Allrounder One', role: 'ar', isBowler: true }
+];
+const TEST_ROSTER_B = [
+  { name: 'Bowler One', role: 'bowl', isBowler: true },
+  { name: 'Bowler Two', role: 'bowl', isBowler: true }
+];
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { createDatabase } from '../server/db.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
@@ -36,14 +45,14 @@ function makeTestMatch() {
     overs_limit: 5,
     status: 'live',
     cycle: 1,
-    team_a: DEFAULT_ROSTERS.india.name,
-    team_a_short: DEFAULT_ROSTERS.india.short,
-    team_b: DEFAULT_ROSTERS.australia.name,
-    team_b_short: DEFAULT_ROSTERS.australia.short,
-    batting_first: 'IND',
-    batting_second: 'AUS',
-    team_a_roster: JSON.stringify(DEFAULT_ROSTERS.india.players),
-    team_b_roster: JSON.stringify(DEFAULT_ROSTERS.australia.players)
+    team_a: 'Team Alpha',
+    team_a_short: 'ALP',
+    team_b: 'Team Beta',
+    team_b_short: 'BET',
+    batting_first: 'ALP',
+    batting_second: 'BET',
+    team_a_roster: JSON.stringify(TEST_ROSTER_A),
+    team_b_roster: JSON.stringify(TEST_ROSTER_B)
   };
 }
 

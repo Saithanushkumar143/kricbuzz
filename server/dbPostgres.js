@@ -2,7 +2,7 @@ import pg from 'pg';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { hashPassword } from './auth.js';
-import { DEFAULT_ROSTERS, generateNextDelivery, normalizeBall, scorePrediction } from './cricket.js';
+import { normalizeBall, scorePrediction } from './cricket.js';
 
 const { Pool } = pg;
 
@@ -600,80 +600,5 @@ async function seedPostgresDefaults(db) {
       passwordHash: hashPassword(config.adminPassword),
       role: 'admin'
     });
-  }
-
-  const demoMatch = await db.upsertMatch({
-    id: 'demo',
-    title: 'India XI vs Australia XI · T10 Live',
-    team_a: DEFAULT_ROSTERS.india.name,
-    team_a_short: DEFAULT_ROSTERS.india.short,
-    team_b: DEFAULT_ROSTERS.australia.name,
-    team_b_short: DEFAULT_ROSTERS.australia.short,
-    venue: 'Wankhede Stadium, Mumbai',
-    format: 'T10',
-    overs_limit: config.demoOvers,
-    status: 'live',
-    cycle: 1,
-    batting_first: DEFAULT_ROSTERS.india.short,
-    batting_second: DEFAULT_ROSTERS.australia.short,
-    team_a_roster: DEFAULT_ROSTERS.india.players,
-    team_b_roster: DEFAULT_ROSTERS.australia.players
-  });
-
-  if ((await db.getLastSeq(demoMatch.id)) === 0) {
-    let seed = 20261224;
-    const rng = () => {
-      seed = (seed * 1664525 + 1013904223) % 4294967296;
-      return seed / 4294967296;
-    };
-    for (const ev of ['4', '1', '6']) {
-      const cycleBalls = await db.getCycleBalls(demoMatch.id, demoMatch.cycle);
-      const nextSeq = await db.getNextSeq(demoMatch.id);
-      const ball = generateNextDelivery(demoMatch, cycleBalls, nextSeq, ev, rng);
-      if (!ball) break;
-      ball.commentary =
-        ev === '6'
-          ? `Huge strike by ${ball.batter}! Clears the ropes cleanly against ${ball.bowler}.`
-          : ev === '4'
-          ? `Crisp timing from ${ball.batter}, races away to the boundary off ${ball.bowler}.`
-          : `Smart single by ${ball.batter}, keeps the board ticking against ${ball.bowler}.`;
-      ball.commentary_source = 'grounded';
-      await db.insertBall(ball);
-    }
-  }
-
-  const classic = await db.upsertMatch({
-    id: 'classic-t5',
-    title: 'Bengaluru Blitz vs Chennai Kings · Super 5',
-    team_a: DEFAULT_ROSTERS.bengaluru.name,
-    team_a_short: DEFAULT_ROSTERS.bengaluru.short,
-    team_b: DEFAULT_ROSTERS.chennai.name,
-    team_b_short: DEFAULT_ROSTERS.chennai.short,
-    venue: 'M. Chinnaswamy Stadium, Bengaluru',
-    format: 'T5',
-    overs_limit: 5,
-    status: 'completed',
-    cycle: 1,
-    batting_first: DEFAULT_ROSTERS.bengaluru.short,
-    batting_second: DEFAULT_ROSTERS.chennai.short,
-    team_a_roster: DEFAULT_ROSTERS.bengaluru.players,
-    team_b_roster: DEFAULT_ROSTERS.chennai.players
-  });
-
-  if ((await db.getLastSeq(classic.id)) === 0) {
-    let seed = 421987;
-    const rng = () => {
-      seed = (seed * 1664525 + 1013904223) % 4294967296;
-      return seed / 4294967296;
-    };
-    for (let i = 0; i < 60; i += 1) {
-      const cycleBalls = await db.getCycleBalls(classic.id, classic.cycle);
-      const nextSeq = await db.getNextSeq(classic.id);
-      const ball = generateNextDelivery(classic, cycleBalls, nextSeq, null, rng);
-      if (!ball) break;
-      ball.commentary = `${ball.batter} faces ${ball.bowler}: ${ball.is_wicket ? 'Big breakthrough!' : ball.runs_batter >= 4 ? 'Cracking boundary!' : `Score ${ball.score_runs}/${ball.score_wickets}.`}`;
-      ball.commentary_source = 'grounded';
-      await db.insertBall(ball);
-    }
   }
 }

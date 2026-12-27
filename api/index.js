@@ -3,7 +3,6 @@ import cors from 'cors';
 import { answerRealMatchQuestion, createWorldMatchesService } from '../server/worldMatches.js';
 import { createAIService } from '../server/ai.js';
 import { createApp } from '../server/app.js';
-import { createSimulator } from '../server/simulator.js';
 import { createPubSub } from '../server/pubsub.js';
 import { createDatabasePostgres } from '../server/dbPostgres.js';
 
@@ -26,8 +25,7 @@ async function getFullApp() {
           broadcast: () => {},
           getStats: () => ({ totalConnections: 0, byMatch: {}, pubsubMode: 'serverless' })
         };
-        const simulator = createSimulator({ db, wsHub, ai });
-        return createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService });
+        return createApp({ db, wsHub, ai, pubsub, worldMatchesService });
       } catch (err) {
         console.warn('[vercel] Supabase Postgres init failed:', err.message);
       }
@@ -43,8 +41,7 @@ async function getFullApp() {
         broadcast: () => {},
         getStats: () => ({ totalConnections: 0, byMatch: {}, pubsubMode: 'serverless' })
       };
-      const simulator = createSimulator({ db, wsHub, ai });
-      return createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService });
+      return createApp({ db, wsHub, ai, pubsub, worldMatchesService });
     } catch (err) {
       console.warn('[vercel] SQLite unavailable, serving real-world live routes only:', err.message);
     }
