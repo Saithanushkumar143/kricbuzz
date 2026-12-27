@@ -195,16 +195,25 @@ a:focus-visible {
 }
 
 .crex-logo-box {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: var(--sky);
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: transparent;
+  overflow: hidden;
+  padding: 0;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
 }
+.crex-logo-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+}
 @media (max-width: 400px) {
-  .crex-logo-box { width: 29px; height: 29px; border-radius: 8px; }
+  .crex-logo-box { width: 30px; height: 30px; border-radius: 8px; }
 }
 
 .crex-topbar-right {

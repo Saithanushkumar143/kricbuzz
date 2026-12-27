@@ -447,12 +447,14 @@ export default function App() {
             ) : (
               <button type="button" className="crex-brand" onClick={() => navigateSection('matches')}>
                 <span className="crex-logo-box" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-                    <rect x="6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                    <rect x="10.8" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                    <rect x="15.6" y="5" width="2.4" height="15" rx="1" fill="#04130d" />
-                    <rect x="6" y="3.5" width="12" height="2.2" rx="1" fill="#fbcf58" />
-                  </svg>
+                  <img
+                    src="/icon.svg"
+                    alt=""
+                    width="34"
+                    height="34"
+                    className="crex-logo-img"
+                    decoding="async"
+                  />
                 </span>
                 <span>Krikbuzz</span>
               </button>
