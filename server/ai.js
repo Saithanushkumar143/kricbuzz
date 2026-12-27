@@ -71,7 +71,17 @@ async function callLLM({ system, prompt, maxTokens = 160, temperature = 0.2, tim
 
   try {
     if (provider === 'gemini') {
-      const candidateModels = [...new Set([config.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+      const candidateModels = [
+        ...new Set(
+          [
+            config.geminiModel,
+            'gemini-3.5-flash-lite',
+            'gemini-2.5-flash-lite',
+            'gemini-flash-lite-latest',
+            'gemini-3.8-flash'
+          ].filter(Boolean)
+        )
+      ];
       for (const model of candidateModels) {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.geminiApiKey}`;
         const res = await fetch(url, {
@@ -87,9 +97,14 @@ async function callLLM({ system, prompt, maxTokens = 160, temperature = 0.2, tim
         if (res.status === 404 || res.status === 400) continue;
         if (!res.ok) return null;
         const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts
+          .filter((p) => !p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('')
+          .trim();
         if (text) return { text, source: 'gemini' };
-        return null;
+        continue;
       }
       return null;
     }
@@ -691,9 +706,9 @@ export function createAIService() {
         system:
           'You are a crisp live cricket TV commentator. Rewrite the delivery event into one vivid 8-18 word commentary line using ONLY the names, score, overs, and outcome in the JSON. Never invent stats or numbers.',
         prompt: JSON.stringify(compact),
-        maxTokens: 64,
+        maxTokens: 96,
         temperature: 0.3,
-        timeoutMs: 2200
+        timeoutMs: 3500
       });
 
       if (res?.text && verifyAnswerNumbers(res.text, compact).valid) {

@@ -1803,10 +1803,10 @@ export function createWorldMatchesService({ ai = null, db = null } = {}) {
       }
     });
 
-    // Non-blocking cap: never stall live score delivery beyond 1.6s
+    // Non-blocking cap: never stall live score delivery beyond 2.8s
     await Promise.race([
       Promise.allSettled(tasks),
-      new Promise((resolve) => setTimeout(resolve, 1600))
+      new Promise((resolve) => setTimeout(resolve, 2800))
     ]);
 
     // 3. Persist newly generated commentary to shared DB cache for other users / serverless instances
