@@ -314,6 +314,110 @@ a:focus-visible {
 }
 .crex-auth-pill:active { transform: scale(0.97); }
 
+/* --- HEADER PROFILE MENU --- */
+.crex-profile-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+.crex-profile-trigger {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1.5px solid var(--sky);
+  background: var(--sky-bg);
+  color: var(--sky-bright);
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-move), color 140ms var(--ease-move), transform 120ms var(--ease-press);
+}
+@media (max-width: 400px) {
+  .crex-profile-trigger { width: 31px; height: 31px; font-size: 0.7rem; }
+}
+.crex-profile-trigger.active,
+.crex-profile-trigger:focus-visible {
+  background: var(--sky-fill);
+  color: #ffffff;
+}
+.crex-profile-trigger:active { transform: scale(0.95); }
+
+.crex-profile-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 80;
+  width: 240px;
+  max-width: calc(100vw - 20px);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.crex-profile-menu-head {
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid var(--border-soft);
+  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.crex-profile-menu-head strong {
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crex-profile-menu-head span {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crex-profile-menu-item {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 130ms var(--ease-move), color 130ms var(--ease-move);
+}
+@media (hover: hover) and (pointer: fine) {
+  .crex-profile-menu-item:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+}
+.crex-profile-menu-item.danger {
+  color: var(--coral);
+}
+.crex-profile-menu-divider {
+  height: 1px;
+  background: var(--border-soft);
+  margin: 4px 2px;
+}
+
 /* --- UNDERLINED SUB-TAB BAR --- */
 .crex-subnav {
   max-width: 1320px;

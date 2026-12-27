@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   Bell,
   BellOff,
   Compass,
@@ -107,8 +108,28 @@ export default function App() {
 
   const [user, setUser] = useState(() => getStoredUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef(null);
   const [toast, setToast] = useState(null);
   const pushAlerts = usePushAlerts();
+
+  useEffect(() => {
+    if (!profileMenuOpen) return undefined;
+    const onPointerDown = (e) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   const viewerStorageKey = getViewerStorageKey(user);
   const [viewerState, setViewerState] = useState(() => loadViewerState(getViewerStorageKey(getStoredUser())));
@@ -500,15 +521,73 @@ export default function App() {
             )}
 
             {user ? (
-              <button
-                type="button"
-                className="crex-icon-btn"
-                onClick={() => { storeAuth('', null); setUser(null); showToast('Signed out'); }}
-                title={`${user.name} (${user.role}) — click to sign out`}
-                aria-label="Sign out"
-              >
-                <LogOut size={15} />
-              </button>
+              <div className="crex-profile-wrap" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  className={`crex-profile-trigger ${profileMenuOpen || section === 'profile' ? 'active' : ''}`}
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Profile menu"
+                  title={`${user.name} (${user.email})`}
+                >
+                  {String(user.name || 'F')
+                    .trim()
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w) => w[0])
+                    .join('')
+                    .toUpperCase() || 'F'}
+                </button>
+
+                {profileMenuOpen && (
+                  <div className="crex-profile-menu" role="menu" aria-label="Profile menu">
+                    <div className="crex-profile-menu-head">
+                      <strong>{user.name}</strong>
+                      <span>{user.email}</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="crex-profile-menu-item"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigateSection('profile');
+                      }}
+                    >
+                      <BarChart3 size={15} aria-hidden="true" />
+                      <span>Profile &amp; Recommendations</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="crex-profile-menu-item"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigateSection('for_you');
+                      }}
+                    >
+                      <Compass size={15} aria-hidden="true" />
+                      <span>For You Feed</span>
+                    </button>
+                    <div className="crex-profile-menu-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="crex-profile-menu-item danger"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        storeAuth('', null);
+                        setUser(null);
+                        showToast('Signed out');
+                      }}
+                    >
+                      <LogOut size={15} aria-hidden="true" />
+                      <span>Sign out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <button type="button" className="crex-auth-pill" onClick={() => setAuthModalOpen(true)}>
                 <User size={13} /> Sign In
@@ -697,8 +776,7 @@ export default function App() {
             { id: 'matches', label: 'Matches', icon: Home, dot: liveCount > 0 },
             { id: 'for_you', label: 'For You', icon: Compass },
             { id: 'series', label: 'Series', icon: Trophy },
-            { id: 'hub', label: 'Hub', icon: Gauge },
-            { id: 'profile', label: 'Profile', icon: User }
+            { id: 'hub', label: 'Hub', icon: Gauge }
           ].map((item) => {
             const Icon = item.icon;
             const active =
