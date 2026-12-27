@@ -77,29 +77,6 @@ export default function ForYouView({
     [worldData, viewerState]
   );
 
-  const recentOpenedMatches = useMemo(() => {
-    const recent = Array.isArray(viewerState?.recentMatches) ? viewerState.recentMatches : [];
-    if (recent.length === 0) return [];
-    const byId = new Map((worldData?.matches || []).map((m) => [String(m.id), m]));
-    const q = searchQuery.trim().toLowerCase();
-    return recent
-      .slice(0, 6)
-      .map((r) => {
-        const liveMatch = byId.get(String(r.id));
-        if (liveMatch) return { ...liveMatch, _recentViewedAt: r.viewedAt };
-        return {
-          id: String(r.id),
-          title: r.title || 'Cricket Match',
-          series: r.series || '',
-          format: r.format || 'Live',
-          state: 'live',
-          status: 'Tap to resume match',
-          _recentViewedAt: r.viewedAt
-        };
-      })
-      .filter((m) => !q || `${m.title} ${m.series || ''} ${m.status || ''}`.toLowerCase().includes(q));
-  }, [viewerState?.recentMatches, worldData?.matches, searchQuery]);
-
   const filteredMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return recs.recommendedMatches;
@@ -116,6 +93,129 @@ export default function ForYouView({
     );
   }, [recs.recommendedSeries, searchQuery]);
 
+  const topMatches = useMemo(() => {
+    if (recs.hasSignals && filteredMatches.length > 0) {
+      return filteredMatches;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    const all = (worldData?.matches || []).filter((m) =>
+      !q || `${m.title} ${m.series || ''} ${m.status || ''}`.toLowerCase().includes(q)
+    );
+    const rank = { live: 0, upcoming: 1, result: 2 };
+    return [...all]
+      .sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3))
+      .slice(0, 8);
+  }, [recs.hasSignals, filteredMatches, worldData?.matches, searchQuery]);
+
+  const recentlyOpenedMatches = useMemo(() => {
+    const recent = viewerState?.recentMatches || [];
+    if (recent.length === 0) return [];
+    const byId = new Map((worldData?.matches || []).map((m) => [String(m.id), m]));
+    const q = searchQuery.trim().toLowerCase();
+    return recent
+      .map((entry) => {
+        const liveMatch = byId.get(String(entry.id));
+        const base = liveMatch || {
+          id: entry.id,
+          title: entry.title || 'Cricket Match',
+          series: entry.series || 'Cricket',
+          format: entry.format || 'Live',
+          state: 'live',
+          status: 'Tap to resume match',
+          teamInfo: []
+        };
+        return { ...base, _recentlyOpened: true };
+      })
+      .filter((m) => !q || `${m.title} ${m.series || ''} ${m.status || ''}`.toLowerCase().includes(q));
+  }, [viewerState?.recentMatches, worldData?.matches, searchQuery]);
+
+  const renderMatchCard = (raw, keyPrefix, badgeText = '') => {
+    const { teamA, teamB } = resolveMatchTeams(raw);
+    const isLive = raw.state === 'live';
+    const latest = raw.latestBall;
+    const pill = badgeText || raw.reasons?.[0] || '';
+    return (
+      <button
+        key={`${keyPrefix}-${raw.id}`}
+        type="button"
+        className="crex-match-card"
+        onClick={() => onSelectRealMatch(raw.id)}
+      >
+        <div className="mc-top-row">
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {raw.series || raw.format}
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {pill && <span className="foryou-reason-pill">{pill}</span>}
+            <Bell
+              size={15}
+              color={pushAlerts?.enabled ? 'var(--sky)' : 'var(--text-muted)'}
+              aria-hidden="true"
+            />
+          </span>
+        </div>
+
+        <div className="mc-body">
+          <div className="mc-teams">
+            <div className="mc-team-row">
+              <span className="mc-team-id" title={teamA.name}>
+                <TeamLogo logoUrl={teamA.logoUrl} name={teamA.name} short={teamA.short} size={28} />
+                <span className={`mc-team-name ${teamA.isBatting ? 'active' : ''}`}>{teamA.short}</span>
+              </span>
+              {teamA.score ? (
+                <span className="mc-score-group tabular">
+                  <span className={`mc-score ${teamA.isBatting && isLive ? 'live-num' : ''}`}>{teamA.score}</span>
+                  {teamA.overs && <span className="mc-overs">{teamA.overs}</span>}
+                </span>
+              ) : (
+                <span className="mc-yet">Yet to bat</span>
+              )}
+            </div>
+
+            <div className="mc-team-row">
+              <span className="mc-team-id" title={teamB.name}>
+                <TeamLogo logoUrl={teamB.logoUrl} name={teamB.name} short={teamB.short} size={28} />
+                <span className={`mc-team-name ${teamB.isBatting ? 'active' : ''}`}>{teamB.short}</span>
+              </span>
+              {teamB.score ? (
+                <span className="mc-score-group tabular">
+                  <span className={`mc-score ${teamB.isBatting && isLive ? 'live-num' : ''}`}>{teamB.score}</span>
+                  {teamB.overs && <span className="mc-overs">{teamB.overs}</span>}
+                </span>
+              ) : (
+                <span className="mc-yet">Yet to bat</span>
+              )}
+            </div>
+          </div>
+
+          <div className="mc-status-col">
+            {isLive ? (
+              latest ? (
+                <span className="mc-live-event">
+                  <span className={`mc-ball-pill ${latest.kind || 'run'}`}>{latest.label}</span>
+                  <span className="mc-ball-sub">
+                    <span className="crex-live-dot" aria-hidden="true" />
+                    {latest.event || 'Ball'}
+                  </span>
+                </span>
+              ) : (
+                <span className="crex-live-text">
+                  <span className="crex-live-dot" aria-hidden="true" /> Live
+                </span>
+              )
+            ) : raw.state === 'result' ? (
+              <span className="mc-result-big">Result</span>
+            ) : (
+              <span className="mc-result-sub">Upcoming</span>
+            )}
+          </div>
+        </div>
+
+        <div className="mc-footer">{raw.status}</div>
+      </button>
+    );
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -126,9 +226,9 @@ export default function ForYouView({
           </h2>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {recs.enabled && recs.hasSignals && (
+          {recs.enabled && topMatches.length > 0 && (
             <span className="source-badge tabular" role="status">
-              {filteredMatches.length} {filteredMatches.length === 1 ? 'match' : 'matches'}
+              {topMatches.length} {topMatches.length === 1 ? 'match' : 'matches'}
             </span>
           )}
           <button type="button" className="btn-secondary" onClick={onOpenProfile}>
@@ -137,43 +237,6 @@ export default function ForYouView({
           </button>
         </div>
       </div>
-
-      {recentOpenedMatches.length > 0 && (
-        <section aria-label="Recently opened matches">
-          <div className="foryou-section-label">Recently opened</div>
-          <div className="foryou-series-strip">
-            {recentOpenedMatches.map((m) => {
-              const isLive = m.state === 'live';
-              const isResult = m.state === 'result';
-              return (
-                <button
-                  key={`recent-${m.id}`}
-                  type="button"
-                  className="foryou-series-card"
-                  onClick={() => onSelectRealMatch(m.id)}
-                >
-                  <div className="foryou-series-meta">
-                    <span className="foryou-series-name">{m.title}</span>
-                    <span className="foryou-series-reason">
-                      {m.series ? `${m.series} · ` : ''}
-                      {m.status || m.format}
-                    </span>
-                  </div>
-                  {isLive ? (
-                    <span className="live-chip">
-                      <span className="dot" aria-hidden="true" /> Live
-                    </span>
-                  ) : isResult ? (
-                    <span className="source-badge">Result</span>
-                  ) : (
-                    <span className="source-badge">{m.format || 'Match'}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {!recs.enabled ? (
         <section className="panel">
@@ -186,39 +249,41 @@ export default function ForYouView({
             </button>
           </div>
         </section>
-      ) : !recs.hasSignals ? (
-        <section className="panel">
-          <div className="state-box" style={{ padding: '28px 16px' }}>
-            <Trophy size={24} color="var(--cream)" aria-hidden="true" />
-            <strong>Your For You feed is ready to learn</strong>
-            <span>
-              Watch a match or pin your favorite series and formats in Profile to build an isolated feed just for you.
-            </span>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
-              <button type="button" className="btn-primary" onClick={onOpenProfile}>
-                Pick series in Profile
-              </button>
-              <button type="button" className="btn-secondary" onClick={onOpenMatches}>
-                Browse Matches
-              </button>
-            </div>
-          </div>
-        </section>
-      ) : filteredMatches.length === 0 ? (
-        <section className="panel">
-          <div className="state-box" role="status">
-            <span>
-              {searchQuery.trim()
-                ? `No recommended matches found for "${searchQuery.trim()}".`
-                : 'None of your preferred series have active matches right now.'}
-            </span>
-            <button type="button" className="btn-secondary" onClick={onOpenProfile}>
-              Adjust preferences
-            </button>
-          </div>
-        </section>
       ) : (
         <>
+          <section aria-label={recs.hasSignals && filteredMatches.length > 0 ? 'Recommended matches' : 'Live & featured matches'}>
+            <div className="foryou-section-label">
+              {recs.hasSignals && filteredMatches.length > 0 ? 'Matches for you' : 'Live & featured matches'}
+            </div>
+            {topMatches.length === 0 ? (
+              <div className="panel">
+                <div className="state-box" role="status">
+                  <span>
+                    {searchQuery.trim()
+                      ? `No matches found for "${searchQuery.trim()}".`
+                      : 'Loading live matches...'}
+                  </span>
+                  <button type="button" className="btn-secondary" onClick={onOpenMatches}>
+                    Browse Matches
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="match-cards-grid">
+                {topMatches.map((raw) => renderMatchCard(raw, 'foryou'))}
+              </div>
+            )}
+          </section>
+
+          {recentlyOpenedMatches.length > 0 && (
+            <section aria-label="Recently opened matches">
+              <div className="foryou-section-label">Recently opened</div>
+              <div className="match-cards-grid">
+                {recentlyOpenedMatches.map((raw) => renderMatchCard(raw, 'recent', 'Recently opened'))}
+              </div>
+            </section>
+          )}
+
           {filteredSeries.length > 0 && (
             <section aria-label="Recommended series">
               <div className="foryou-section-label">Recommended series</div>
@@ -257,103 +322,6 @@ export default function ForYouView({
               </div>
             </section>
           )}
-
-          <section aria-label="Recommended matches">
-            <div className="foryou-section-label">Recommended matches</div>
-            <div className="match-cards-grid">
-              {filteredMatches.map((raw) => {
-                const { teamA, teamB } = resolveMatchTeams(raw);
-                const isLive = raw.state === 'live';
-                const latest = raw.latestBall;
-                return (
-                  <button
-                    key={`foryou-${raw.id}`}
-                    type="button"
-                    className="crex-match-card"
-                    onClick={() => onSelectRealMatch(raw.id)}
-                  >
-                    <div className="mc-top-row">
-                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {raw.series || raw.format}
-                      </span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                        {raw.reasons?.[0] && (
-                          <span className="foryou-reason-pill">{raw.reasons[0]}</span>
-                        )}
-                        <Bell
-                          size={15}
-                          color={pushAlerts?.enabled ? 'var(--sky)' : 'var(--text-muted)'}
-                          aria-hidden="true"
-                        />
-                      </span>
-                    </div>
-
-                    <div className="mc-body">
-                      <div className="mc-teams">
-                        <div className="mc-team-row">
-                          <span className="mc-team-id" title={teamA.name}>
-                            <TeamLogo logoUrl={teamA.logoUrl} name={teamA.name} short={teamA.short} size={28} />
-                            <span className={`mc-team-name ${teamA.isBatting ? 'active' : ''}`}>{teamA.short}</span>
-                          </span>
-                          {teamA.score ? (
-                            <span className="mc-score-group tabular">
-                              <span className={`mc-score ${teamA.isBatting && isLive ? 'live-num' : ''}`}>
-                                {teamA.score}
-                              </span>
-                              {teamA.overs && <span className="mc-overs">{teamA.overs}</span>}
-                            </span>
-                          ) : (
-                            <span className="mc-yet">Yet to bat</span>
-                          )}
-                        </div>
-
-                        <div className="mc-team-row">
-                          <span className="mc-team-id" title={teamB.name}>
-                            <TeamLogo logoUrl={teamB.logoUrl} name={teamB.name} short={teamB.short} size={28} />
-                            <span className={`mc-team-name ${teamB.isBatting ? 'active' : ''}`}>{teamB.short}</span>
-                          </span>
-                          {teamB.score ? (
-                            <span className="mc-score-group tabular">
-                              <span className={`mc-score ${teamB.isBatting && isLive ? 'live-num' : ''}`}>
-                                {teamB.score}
-                              </span>
-                              {teamB.overs && <span className="mc-overs">{teamB.overs}</span>}
-                            </span>
-                          ) : (
-                            <span className="mc-yet">Yet to bat</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="mc-status-col">
-                        {isLive ? (
-                          latest ? (
-                            <span className="mc-live-event">
-                              <span className={`mc-ball-pill ${latest.kind || 'run'}`}>{latest.label}</span>
-                              <span className="mc-ball-sub">
-                                <span className="crex-live-dot" aria-hidden="true" />
-                                {latest.event || 'Ball'}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="crex-live-text">
-                              <span className="crex-live-dot" aria-hidden="true" /> Live
-                            </span>
-                          )
-                        ) : raw.state === 'result' ? (
-                          <span className="mc-result-big">Result</span>
-                        ) : (
-                          <span className="mc-result-sub">Upcoming</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mc-footer">{raw.status}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
         </>
       )}
     </div>
