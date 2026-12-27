@@ -1653,7 +1653,7 @@ export function createWorldMatchesService({ ai = null } = {}) {
   }
 
   async function fetchIsolatedInternetPrediction(matchObj, { summaryJson = null } = {}) {
-    const id = String(matchObj?.id || '').replace(/[^0-9]/g, '');
+    const id = String(matchObj?.matchId || matchObj?.id || '').replace(/[^0-9]/g, '');
     if (!id) return null;
     const now = Date.now();
     const cached = predictionCache.get(id);
