@@ -763,8 +763,25 @@ export function parseCricinfoMatchJson(matchId, raw) {
   const activeBatTeam = liveInn ? teamById.get(String(liveInn.batting_team_id)) || teams[0] : teams[0];
   const activeBowlTeam = liveInn ? teamById.get(String(liveInn.bowling_team_id)) || teams[1] : teams[1];
 
-  const centreBatting = Array.isArray(raw.centre?.batting) ? raw.centre.batting : [];
-  const centreBowling = Array.isArray(raw.centre?.bowling) ? raw.centre.bowling : [];
+  const playerNameById = new Map();
+  for (const t of Array.isArray(raw.team) ? raw.team : []) {
+    for (const p of Array.isArray(t?.player) ? t.player : []) {
+      const pid = String(p?.player_id || '');
+      const pname = p?.known_as || p?.card_short || p?.popular_name || p?.alpha_name || '';
+      if (pid && pname) playerNameById.set(pid, pname);
+    }
+  }
+
+  const centreBatting = Array.isArray(raw.centre?.batting) && raw.centre.batting.length > 0
+    ? raw.centre.batting
+    : Array.isArray(raw.live?.batting)
+    ? raw.live.batting
+    : [];
+  const centreBowling = Array.isArray(raw.centre?.bowling) && raw.centre.bowling.length > 0
+    ? raw.centre.bowling
+    : Array.isArray(raw.live?.bowling)
+    ? raw.live.bowling
+    : [];
 
   const liveBatStats = new Map((Array.isArray(raw.live?.batting) ? raw.live.batting : []).map((b) => [String(b.player_id), b]));
   const liveBowlStats = new Map((Array.isArray(raw.live?.bowling) ? raw.live.bowling : []).map((b) => [String(b.player_id), b]));
@@ -773,7 +790,7 @@ export function parseCricinfoMatchJson(matchId, raw) {
     const extra = liveBatStats.get(String(b.player_id)) || {};
     return {
       id: String(b.player_id || b.known_as),
-      name: b.known_as || b.popular_name || 'Batter',
+      name: b.known_as || b.popular_name || playerNameById.get(String(b.player_id || '')) || 'Batter',
       runs: Number(b.runs ?? extra.runs ?? 0),
       balls: Number(b.balls_faced ?? extra.balls_faced ?? 0),
       fours: Number(b.fours ?? extra.fours ?? 0),
@@ -788,7 +805,7 @@ export function parseCricinfoMatchJson(matchId, raw) {
     const extra = liveBowlStats.get(String(bw.player_id)) || {};
     return {
       id: String(bw.player_id || bw.known_as),
-      name: bw.known_as || bw.popular_name || 'Bowler',
+      name: bw.known_as || bw.popular_name || playerNameById.get(String(bw.player_id || '')) || 'Bowler',
       overs: String(bw.overs ?? extra.overs ?? '0.0'),
       maidens: Number(bw.maidens ?? extra.maidens ?? 0),
       runs: Number(bw.conceded ?? extra.conceded ?? 0),
@@ -1213,6 +1230,65 @@ export function parseEspnSummaryDetail(matchId, summary, pbpItems = []) {
       });
     }
     bowlers.sort((a, b) => a._pos - b._pos);
+
+    // Fallback to summary.matchcards when rosters lack active/linescore stats (e.g. domestic matches)
+    const matchcards = Array.isArray(summary?.matchcards) ? summary.matchcards : [];
+    if (batters.length === 0) {
+      const batCard = matchcards.find(
+        (mc) =>
+          /batting/i.test(String(mc?.headline || '')) &&
+          (Number(mc?.inningsNumber || 0) === Number(inn.period || 1) ||
+            normalizeTeamToken(mc?.teamName) === normalizeTeamToken(inn.battingTeam))
+      );
+      if (Array.isArray(batCard?.playerDetails)) {
+        batCard.playerDetails.forEach((pd, idx) => {
+          const runs = Number(pd.runs || 0);
+          const balls = Number(pd.ballsFaced || 0);
+          const rawDism = String(pd.dismissal || '').trim();
+          const notOut = !rawDism || /^not\s*out$/i.test(rawDism);
+          batters.push({
+            id: String(pd.playerID || idx),
+            name: String(pd.playerName || 'Batter').trim(),
+            runs,
+            balls,
+            fours: Number(pd.fours || 0),
+            sixes: Number(pd.sixes || 0),
+            strikeRate: balls > 0 ? Number(((runs * 100) / balls).toFixed(2)) : 0,
+            isStriker: notOut && batters.filter((b) => !b.dismissal).length === 0,
+            status: notOut ? 'batting' : 'out',
+            dismissal: notOut ? '' : rawDism,
+            _pos: idx + 1
+          });
+        });
+      }
+    }
+
+    if (bowlers.length === 0) {
+      const bowlCard = matchcards.find(
+        (mc) =>
+          /bowling/i.test(String(mc?.headline || '')) &&
+          (Number(mc?.inningsNumber || 0) === Number(inn.period || 1) ||
+            normalizeTeamToken(mc?.teamName) !== normalizeTeamToken(inn.battingTeam))
+      );
+      if (Array.isArray(bowlCard?.playerDetails)) {
+        bowlCard.playerDetails.forEach((pd, idx) => {
+          const oversStr = String(pd.overs || '0.0');
+          const runs = Number(pd.conceded ?? pd.runs ?? 0);
+          bowlers.push({
+            id: String(pd.playerID || idx),
+            name: String(pd.playerName || 'Bowler').trim(),
+            overs: oversStr,
+            maidens: Number(pd.maidens || 0),
+            runs,
+            wickets: Number(pd.wickets || 0),
+            economy: Number(pd.economy || pd.econ || 0),
+            isCurrent: idx === 0,
+            status: idx === 0 ? 'current bowler' : 'bowling',
+            _pos: idx + 1
+          });
+        });
+      }
+    }
 
     return {
       batters: batters.map(({ _pos, ...rest }) => rest),

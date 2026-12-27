@@ -3077,13 +3077,13 @@ a:focus-visible {
    ========================================================================= */
 .inapp-alerts-stack {
   position: fixed;
-  top: calc(12px + env(safe-area-inset-top));
+  bottom: calc(var(--dock-h, 64px) + 12px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   z-index: 120;
   width: min(calc(100vw - 24px), 420px);
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   gap: 8px;
   pointer-events: none;
 }
@@ -3226,7 +3226,7 @@ a:focus-visible {
 @keyframes inappAlertSlideIn {
   from {
     opacity: 0;
-    transform: translateY(-14px) scale(0.97);
+    transform: translateY(14px) scale(0.97);
   }
   to {
     opacity: 1;

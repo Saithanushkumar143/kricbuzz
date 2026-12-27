@@ -1,3 +1,13 @@
+export function parseOversToBalls(overs) {
+  const raw = String(overs || '').trim();
+  if (!raw) return 0;
+  const parts = raw.split('.');
+  const ov = parseInt(parts[0], 10);
+  const b = parseInt(parts[1] || '0', 10);
+  if (Number.isNaN(ov)) return 0;
+  return ov * 6 + (Number.isNaN(b) ? 0 : b);
+}
+
 export function getLatestBallKey(match) {
   if (!match) return '';
   const commId = match.commentary?.[0]?.id;
@@ -97,7 +107,11 @@ export function detectImportantSegment(prev, next) {
 
   const runDiff = prevA ? Number(nextA.runs ?? 0) - Number(prevA.runs ?? 0) : 0;
   const wicketDiff = prevA ? Number(nextA.wickets ?? 0) - Number(prevA.wickets ?? 0) : 0;
+  const prevBalls = parseOversToBalls(prevA?.overs);
+  const nextBalls = parseOversToBalls(nextA?.overs);
   if (runDiff < 0 || wicketDiff < 0) return null;
+  if (prevBalls > 0 && nextBalls > 0 && nextBalls < prevBalls) return null;
+  if (prevA && runDiff === 0 && wicketDiff === 0 && nextBalls === prevBalls) return null;
 
   const lb = next.latestBall;
   const comm = next.commentary?.[0];

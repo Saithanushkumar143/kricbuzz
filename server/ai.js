@@ -598,36 +598,8 @@ export function createAIService() {
         }
       }
 
-      const provider = detectActiveProvider();
-      if (provider !== 'grounded') {
-        const res = await callLLM({
-          system:
-            'You are a strict live-sports chat moderator. Reply ONLY with compact JSON: {"abusive": true|false, "reason": "short reason"}. Flag profanity, slurs, harassment, threats, hate speech, or scams. Allow normal cricket banter like "bumrah is fire", "what a shot", "bad over".',
-          prompt: `Message: ${JSON.stringify(raw)}`,
-          maxTokens: 60,
-          temperature: 0,
-          timeoutMs: 2500
-        });
-        if (res?.text) {
-          try {
-            const match = res.text.match(/\{[\s\S]*\}/);
-            if (match) {
-              const parsed = JSON.parse(match[0]);
-              if (parsed.abusive === true) {
-                return {
-                  allowed: false,
-                  reason: parsed.reason || 'Blocked by AI moderation.',
-                  source: res.source
-                };
-              }
-            }
-          } catch {
-            // Keep safe pass if LLM JSON malformed
-          }
-        }
-      }
-
-      return { allowed: true, reason: null, source: provider === 'grounded' ? 'moderation_filter' : provider };
+      // Gemini API key is reserved strictly for live commentary and Match Q&A
+      return { allowed: true, reason: null, source: 'moderation_filter' };
     },
 
     async askMatch(question, facts) {
@@ -815,62 +787,8 @@ export function createAIService() {
     },
 
     async generateInningsSummary(inningsData) {
-      const fallback = buildGroundedInningsSummary(inningsData);
-      const provider = detectActiveProvider();
-      if (provider === 'grounded') return fallback;
-
-      const compactFacts = {
-        team: inningsData.battingTeam,
-        runs: inningsData.runs,
-        wickets: inningsData.wickets,
-        overs: inningsData.overs,
-        runRate: inningsData.runRate,
-        fours: inningsData.fours,
-        sixes: inningsData.sixes,
-        extras: inningsData.extras.total,
-        topBatters: [...inningsData.batsmen]
-          .sort((a, b) => b.runs - a.runs)
-          .slice(0, 3)
-          .map((b) => ({ name: b.name, runs: b.runs, balls: b.balls, fours: b.fours, sixes: b.sixes, sr: b.strikeRate })),
-        topBowlers: [...inningsData.bowlers]
-          .sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)
-          .slice(0, 3)
-          .map((bw) => ({ name: bw.name, wickets: bw.wickets, runs: bw.runs, overs: bw.overs, econ: bw.economy })),
-        biggestOver: [...inningsData.overSummaries]
-          .sort((a, b) => b.runs - a.runs)
-          .slice(0, 1)
-          .map((ov) => ({ over: ov.over, bowler: ov.bowler, runs: ov.runs, wickets: ov.wickets }))
-      };
-
-      const res = await callLLM({
-        system:
-          'Summarize this cricket innings strictly from the JSON. Return ONLY JSON: {"summary": "1 sentence", "highlights": ["highlight 1", "highlight 2", "highlight 3"]}. Never invent numbers.',
-        prompt: JSON.stringify(compactFacts),
-        maxTokens: 200,
-        temperature: 0.2,
-        timeoutMs: 4500
-      });
-
-      if (res?.text) {
-        try {
-          const match = res.text.match(/\{[\s\S]*\}/);
-          if (match) {
-            const parsed = JSON.parse(match[0]);
-            const combined = `${parsed.summary || ''} ${(parsed.highlights || []).join(' ')}`;
-            if (Array.isArray(parsed.highlights) && parsed.highlights.length === 3 && verifyAnswerNumbers(combined, compactFacts).valid) {
-              return {
-                scoreLine: fallback.scoreLine,
-                summary: parsed.summary || fallback.summary,
-                highlights: parsed.highlights,
-                source: res.source
-              };
-            }
-          }
-        } catch {
-          // Fall back to grounded summary
-        }
-      }
-      return fallback;
+      // Gemini API key is reserved strictly for live commentary and Match Q&A
+      return buildGroundedInningsSummary(inningsData);
     }
   };
 }

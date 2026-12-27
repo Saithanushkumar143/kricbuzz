@@ -40,7 +40,7 @@ import AskMatchPanel from './components/AskMatchPanel.jsx';
 import LiveHubPanel from './components/LiveHubPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
 import InAppAlertBanner from './components/InAppAlertBanner.jsx';
-import { detectImportantSegment } from './matchAlerts.js';
+import { detectImportantSegment, parseOversToBalls } from './matchAlerts.js';
 import {
   applyMatchViewToState,
   createEmptyViewerState,
@@ -186,13 +186,34 @@ export default function App() {
       const prev = matchSnapshotsRef.current.get(matchId) || null;
       // Never overwrite full live snapshot with limited RSS summary
       if (prev && !prev.limitedDetails && next.limitedDetails) return;
+      // Ignore stale / backward snapshots so old runs never re-trigger alerts
+      if (
+        prev?.activeInnings &&
+        next?.activeInnings &&
+        Number(prev.activeInnings.inningsNumber || 1) === Number(next.activeInnings.inningsNumber || 1)
+      ) {
+        const prevBalls = parseOversToBalls(prev.activeInnings.overs);
+        const nextBalls = parseOversToBalls(next.activeInnings.overs);
+        if ((prevBalls > 0 && nextBalls > 0 && nextBalls < prevBalls) || Number(next.activeInnings.runs ?? 0) < Number(prev.activeInnings.runs ?? 0)) {
+          return;
+        }
+      }
       matchSnapshotsRef.current.set(matchId, next);
       if (!prev) return;
 
       const alert = detectImportantSegment(prev, next);
       if (!alert) return;
-      if (seenAlertKeysRef.current.get(matchId) === alert.key) return;
-      seenAlertKeysRef.current.set(matchId, alert.key);
+      let seenSet = seenAlertKeysRef.current.get(matchId);
+      if (!seenSet) {
+        seenSet = new Set();
+        seenAlertKeysRef.current.set(matchId, seenSet);
+      }
+      if (seenSet.has(alert.key)) return;
+      if (seenSet.size >= 120) {
+        const oldest = seenSet.values().next().value;
+        if (oldest) seenSet.delete(oldest);
+      }
+      seenSet.add(alert.key);
 
       pushInAppAlert(alert);
 
