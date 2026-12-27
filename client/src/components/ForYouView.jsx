@@ -77,6 +77,29 @@ export default function ForYouView({
     [worldData, viewerState]
   );
 
+  const recentOpenedMatches = useMemo(() => {
+    const recent = Array.isArray(viewerState?.recentMatches) ? viewerState.recentMatches : [];
+    if (recent.length === 0) return [];
+    const byId = new Map((worldData?.matches || []).map((m) => [String(m.id), m]));
+    const q = searchQuery.trim().toLowerCase();
+    return recent
+      .slice(0, 6)
+      .map((r) => {
+        const liveMatch = byId.get(String(r.id));
+        if (liveMatch) return { ...liveMatch, _recentViewedAt: r.viewedAt };
+        return {
+          id: String(r.id),
+          title: r.title || 'Cricket Match',
+          series: r.series || '',
+          format: r.format || 'Live',
+          state: 'live',
+          status: 'Tap to resume match',
+          _recentViewedAt: r.viewedAt
+        };
+      })
+      .filter((m) => !q || `${m.title} ${m.series || ''} ${m.status || ''}`.toLowerCase().includes(q));
+  }, [viewerState?.recentMatches, worldData?.matches, searchQuery]);
+
   const filteredMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return recs.recommendedMatches;
@@ -114,6 +137,43 @@ export default function ForYouView({
           </button>
         </div>
       </div>
+
+      {recentOpenedMatches.length > 0 && (
+        <section aria-label="Recently opened matches">
+          <div className="foryou-section-label">Recently opened</div>
+          <div className="foryou-series-strip">
+            {recentOpenedMatches.map((m) => {
+              const isLive = m.state === 'live';
+              const isResult = m.state === 'result';
+              return (
+                <button
+                  key={`recent-${m.id}`}
+                  type="button"
+                  className="foryou-series-card"
+                  onClick={() => onSelectRealMatch(m.id)}
+                >
+                  <div className="foryou-series-meta">
+                    <span className="foryou-series-name">{m.title}</span>
+                    <span className="foryou-series-reason">
+                      {m.series ? `${m.series} · ` : ''}
+                      {m.status || m.format}
+                    </span>
+                  </div>
+                  {isLive ? (
+                    <span className="live-chip">
+                      <span className="dot" aria-hidden="true" /> Live
+                    </span>
+                  ) : isResult ? (
+                    <span className="source-badge">Result</span>
+                  ) : (
+                    <span className="source-badge">{m.format || 'Match'}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {!recs.enabled ? (
         <section className="panel">

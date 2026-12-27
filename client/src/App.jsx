@@ -73,9 +73,9 @@ export default function App() {
     };
   }, [theme]);
 
-  // Bottom dock: 'matches' | 'for_you' | 'series' | 'hub' | 'profile'
+  // Bottom dock: 'for_you' | 'matches' | 'series' | 'hub' | 'profile'
   // Inner views: 'live' | 'ask'
-  const [section, setSection] = useState('matches');
+  const [section, setSection] = useState('for_you');
   const [dirTab, setDirTab] = useState('for_you');
   const [liveSubTab, setLiveSubTab] = useState('live');
   const [searchQuery, setSearchQuery] = useState('');
