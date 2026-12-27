@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   BellOff,
+  Compass,
   Gauge,
   Home,
   LogOut,
@@ -20,11 +21,20 @@ import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
 import MatchesDirectoryView from './components/MatchesDirectoryView.jsx';
 import SeriesView from './components/SeriesView.jsx';
+import ForYouView from './components/ForYouView.jsx';
+import ProfileView from './components/ProfileView.jsx';
 import LiveMatchCrexView from './components/LiveMatchCrexView.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import AskMatchPanel from './components/AskMatchPanel.jsx';
 import LiveHubPanel from './components/LiveHubPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
+import {
+  applyMatchViewToState,
+  createEmptyViewerState,
+  getViewerStorageKey,
+  loadViewerState,
+  saveViewerState
+} from './viewerPreferences.js';
 
 const THEME_KEY = 'krikbuzz_crex_theme';
 const MAX_CHAT_MESSAGES = 200;
@@ -50,7 +60,7 @@ export default function App() {
     };
   }, [theme]);
 
-  // Bottom dock (EXACTLY 3 options): 'matches' | 'series' | 'hub'
+  // Bottom dock: 'matches' | 'for_you' | 'series' | 'hub' | 'profile'
   // Inner views: 'live' | 'ask'
   const [section, setSection] = useState('matches');
   const [dirTab, setDirTab] = useState('for_you');
@@ -99,6 +109,36 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState(null);
   const pushAlerts = usePushAlerts();
+
+  const viewerStorageKey = getViewerStorageKey(user);
+  const [viewerState, setViewerState] = useState(() => loadViewerState(getViewerStorageKey(getStoredUser())));
+
+  useEffect(() => {
+    setViewerState(loadViewerState(viewerStorageKey));
+  }, [viewerStorageKey]);
+
+  const updateViewerSettings = useCallback(
+    (nextSettings) => {
+      setViewerState((prev) => {
+        const next = { ...(prev || createEmptyViewerState()), settings: nextSettings };
+        saveViewerState(viewerStorageKey, next);
+        return next;
+      });
+    },
+    [viewerStorageKey]
+  );
+
+  const clearViewerHistory = useCallback(() => {
+    setViewerState((prev) => {
+      const next = {
+        ...createEmptyViewerState(),
+        settings: prev?.settings || createEmptyViewerState().settings
+      };
+      saveViewerState(viewerStorageKey, next);
+      return next;
+    });
+    showToast('Watch history cleared');
+  }, [viewerStorageKey]);
 
   const showToast = useCallback((message, duration = 3200) => {
     setToast(message);
@@ -321,6 +361,14 @@ export default function App() {
   }, []);
 
   function openRealMatch(id) {
+    const matchedItem = (worldData?.matches || []).find((m) => String(m.id) === String(id));
+    if (matchedItem) {
+      setViewerState((prev) => {
+        const next = applyMatchViewToState(prev, matchedItem);
+        saveViewerState(viewerStorageKey, next);
+        return next;
+      });
+    }
     setDiscussOpen(false);
     setSelectedRealId(id);
     setLiveSubTab('live');
@@ -412,7 +460,7 @@ export default function App() {
           </div>
 
           <div className="crex-topbar-right">
-            {(section === 'matches' || section === 'series') && (
+            {(section === 'matches' || section === 'series' || section === 'for_you') && (
               <label className="crex-search-pill">
                 <Search size={13} aria-hidden="true" />
                 <input
@@ -533,11 +581,40 @@ export default function App() {
           />
         )}
 
+        {section === 'for_you' && (
+          <ForYouView
+            worldData={worldData}
+            viewerState={viewerState}
+            searchQuery={searchQuery}
+            pushAlerts={pushAlerts}
+            onSelectRealMatch={openRealMatch}
+            onOpenProfile={() => navigateSection('profile')}
+            onOpenMatches={() => navigateSection('matches')}
+          />
+        )}
+
         {section === 'series' && (
           <SeriesView
             worldData={worldData}
             searchQuery={searchQuery}
             onSelectRealMatch={openRealMatch}
+          />
+        )}
+
+        {section === 'profile' && (
+          <ProfileView
+            user={user}
+            worldData={worldData}
+            viewerState={viewerState}
+            onUpdateSettings={updateViewerSettings}
+            onClearHistory={clearViewerHistory}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onSignOut={() => {
+              storeAuth('', null);
+              setUser(null);
+              showToast('Signed out');
+            }}
+            onOpenForYou={() => navigateSection('for_you')}
           />
         )}
 
@@ -611,13 +688,15 @@ export default function App() {
         </div>
       )}
 
-      {/* BOTTOM NAVIGATION BAR — EXACTLY 3 OPTIONS: Matches, Series, Hub */}
+      {/* BOTTOM NAVIGATION BAR */}
       <nav className="crex-bottom-nav" aria-label="Main navigation">
         <div className="crex-bottom-inner">
           {[
             { id: 'matches', label: 'Matches', icon: Home, dot: liveCount > 0 },
+            { id: 'for_you', label: 'For You', icon: Compass },
             { id: 'series', label: 'Series', icon: Trophy },
-            { id: 'hub', label: 'Hub', icon: Gauge }
+            { id: 'hub', label: 'Hub', icon: Gauge },
+            { id: 'profile', label: 'Profile', icon: User }
           ].map((item) => {
             const Icon = item.icon;
             const active =

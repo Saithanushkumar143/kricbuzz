@@ -12,6 +12,12 @@ import {
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
 import { buildRssFallbackDetail, computeMatchDelta, parseCricinfoRss } from '../server/worldMatches.js';
+import {
+  analyzeViewerPatterns,
+  applyMatchViewToState,
+  createEmptyViewerState,
+  getForYouRecommendations
+} from '../client/src/viewerPreferences.js';
 
 function makeTestMatch() {
   return {
@@ -214,5 +220,62 @@ describe('World cricket RSS parser', () => {
     assert.equal(computeMatchDelta(prev, same).changed, false);
     assert.equal(computeMatchDelta(prev, four).ballEvent, 'FOUR!');
     assert.equal(computeMatchDelta(four, wkt).ballEvent, 'WICKET!');
+  });
+});
+
+describe('Viewer pattern analysis & For You recommendations', () => {
+  it('tracks watched series, formats, and teams and recommends matching series/matches', () => {
+    const bblMatch = {
+      id: '1545509',
+      title: 'Sydney Sixers v Brisbane Heat',
+      series: 'Big Bash League',
+      format: 'T20',
+      state: 'live',
+      teamInfo: [{ name: 'Sydney Sixers' }, { name: 'Brisbane Heat' }]
+    };
+    const testMatch = {
+      id: '1528713',
+      title: 'Australia v New Zealand',
+      series: 'New Zealand tour of Australia 2026/27',
+      format: 'Test',
+      state: 'live',
+      teamInfo: [{ name: 'Australia' }, { name: 'New Zealand' }]
+    };
+    const islMatch = {
+      id: '999',
+      title: 'Mumbai v Kolkata',
+      series: 'Indian Street Premier League',
+      format: 'T10',
+      state: 'upcoming',
+      teamInfo: [{ name: 'Mumbai' }, { name: 'Kolkata' }]
+    };
+
+    let state = createEmptyViewerState();
+    state = applyMatchViewToState(state, bblMatch);
+    state = applyMatchViewToState(state, bblMatch);
+    state = applyMatchViewToState(state, testMatch);
+
+    const patterns = analyzeViewerPatterns(state);
+    assert.equal(patterns.totalViews, 3);
+    assert.equal(patterns.favoriteSeries, 'Big Bash League');
+    assert.equal(patterns.favoriteFormat, 'T20');
+    assert.equal(patterns.topSeries[0].sharePct, 67);
+
+    // Isolated For You feed excludes unrelated series (Indian Street Premier League)
+    const recs = getForYouRecommendations([islMatch, testMatch, bblMatch], state);
+    assert.equal(recs.enabled, true);
+    assert.equal(recs.hasSignals, true);
+    assert.equal(recs.recommendedMatches.length, 2);
+    assert.equal(recs.recommendedMatches[0].id, '1545509');
+    assert.ok(recs.recommendedMatches[0].reasons[0].includes('Watched 2 times'));
+    assert.equal(recs.recommendedSeries[0].name, 'Big Bash League');
+
+    // Disabling recommendations pauses the isolated For You feed
+    const paused = getForYouRecommendations([islMatch, testMatch, bblMatch], {
+      ...state,
+      settings: { ...state.settings, enabled: false }
+    });
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.recommendedMatches.length, 0);
   });
 });
