@@ -10,6 +10,7 @@ import {
   scorePrediction
 } from '../server/cricket.js';
 import { SlidingWindowRateLimiter } from '../server/rateLimit.js';
+import { createDatabase } from '../server/db.js';
 import { buildGroundedInningsSummary, createAIService, verifyAnswerNumbers } from '../server/ai.js';
 import {
   buildRssFallbackDetail,
@@ -463,5 +464,27 @@ describe('In-app important match segment detector', () => {
     const nbAlert = detectImportantSegment(start, noball);
     assert.equal(nbAlert?.kind, 'noball');
     assert.equal(nbAlert?.title, 'No ball + Four!');
+  });
+});
+
+describe('Shared temporary DB commentary cache across users', () => {
+  it('stores and serves the exact same commentary for all users viewing a match', () => {
+    const db = createDatabase(':memory:');
+    db.saveCachedWorldCommentary([
+      {
+        cacheKey: '1528713:42.1:FOUR',
+        matchId: '1528713',
+        text: 'Williamson creams Starc through cover for a crisp boundary.',
+        aiSource: 'gemini'
+      }
+    ]);
+    const cached = db.getCachedWorldCommentary('1528713');
+    assert.equal(
+      cached['1528713:42.1:FOUR']?.text,
+      'Williamson creams Starc through cover for a crisp boundary.'
+    );
+    assert.equal(cached['1528713:42.1:FOUR']?.aiSource, 'gemini');
+    assert.deepEqual(db.getCachedWorldCommentary('9999999'), {});
+    db.close();
   });
 });

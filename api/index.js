@@ -20,6 +20,7 @@ async function getFullApp() {
     if (process.env.DATABASE_URL) {
       try {
         const db = await createDatabasePostgres(process.env.DATABASE_URL);
+        worldMatchesService.setDb?.(db);
         const pubsub = await createPubSub({ redisUrl: process.env.REDIS_URL || '' });
         const wsHub = {
           broadcast: () => {},
@@ -36,6 +37,7 @@ async function getFullApp() {
     try {
       const { createDatabase } = await import('../server/db.js');
       const db = createDatabase('/tmp/krikbuzz.db');
+      worldMatchesService.setDb?.(db);
       const pubsub = await createPubSub({ redisUrl: process.env.REDIS_URL || '' });
       const wsHub = {
         broadcast: () => {},

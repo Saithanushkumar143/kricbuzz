@@ -146,6 +146,16 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
       subscription_json TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS world_commentary_cache (
+      cache_key TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL,
+      commentary_text TEXT NOT NULL,
+      ai_source TEXT NOT NULL DEFAULT 'gemini',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_world_comm_match ON world_commentary_cache(match_id, updated_at DESC);
   `);
 
   // Allow separate discussion rooms for real-world matches (e.g. real:<cricinfoId>)
@@ -160,6 +170,7 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
     ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
     ALTER TABLE innings_summaries ENABLE ROW LEVEL SECURITY;
     ALTER TABLE push_subscriptions ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE world_commentary_cache ENABLE ROW LEVEL SECURITY;
   `);
 
   const getChatMaxKeep = (roomId) =>
@@ -524,6 +535,46 @@ export async function createDatabasePostgres(rawConnectionString = config.databa
          ON CONFLICT (endpoint) DO UPDATE SET match_id = EXCLUDED.match_id, subscription_json = EXCLUDED.subscription_json`,
         [userId || null, matchId || 'demo', endpoint, JSON.stringify(subscription), new Date().toISOString()]
       );
+    },
+
+    async getCachedWorldCommentary(matchId) {
+      const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const res = await pool.query(
+        `SELECT cache_key, commentary_text, ai_source, updated_at
+         FROM world_commentary_cache
+         WHERE match_id = $1 AND updated_at >= $2
+         ORDER BY updated_at DESC
+         LIMIT 150`,
+        [String(matchId), cutoff]
+      );
+      const out = {};
+      for (const r of res.rows) {
+        out[r.cache_key] = {
+          text: r.commentary_text,
+          aiSource: r.ai_source,
+          updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at)
+        };
+      }
+      return out;
+    },
+
+    async saveCachedWorldCommentary(entries = []) {
+      if (!Array.isArray(entries) || entries.length === 0) return;
+      const nowIso = new Date().toISOString();
+      for (const entry of entries) {
+        if (!entry?.cacheKey || !entry?.matchId || !entry?.text) continue;
+        await pool.query(
+          `INSERT INTO world_commentary_cache (cache_key, match_id, commentary_text, ai_source, updated_at)
+           VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (cache_key) DO UPDATE SET
+             commentary_text = EXCLUDED.commentary_text,
+             ai_source = EXCLUDED.ai_source,
+             updated_at = EXCLUDED.updated_at`,
+          [String(entry.cacheKey), String(entry.matchId), String(entry.text), String(entry.aiSource || 'gemini'), nowIso]
+        );
+      }
+      const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      await pool.query('DELETE FROM world_commentary_cache WHERE updated_at < $1', [cutoff]);
     }
   };
 

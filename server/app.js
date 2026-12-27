@@ -55,7 +55,7 @@ export function createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesServic
   const chatRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
   const askRateLimiter = new SlidingWindowRateLimiter(config.chatRateLimitMax, config.chatRateLimitWindowMs);
   const reactionRateLimiter = new SlidingWindowRateLimiter(15, 5_000);
-  const worldMatchesService = injectedWorldService || createWorldMatchesService({ ai });
+  const worldMatchesService = injectedWorldService || createWorldMatchesService({ ai, db });
 
   const pruneTimer = setInterval(() => {
     chatRateLimiter.prune();

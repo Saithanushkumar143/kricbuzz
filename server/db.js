@@ -138,6 +138,16 @@ export function createDatabase(dbPath = config.dbPath) {
       subscription_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS world_commentary_cache (
+      cache_key TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL,
+      commentary_text TEXT NOT NULL,
+      ai_source TEXT NOT NULL DEFAULT 'gemini',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_world_comm_match ON world_commentary_cache(match_id, updated_at);
   `);
 
   ensureChatMessagesWithoutFk(sql);
@@ -524,6 +534,49 @@ export function createDatabase(dbPath = config.dbPath) {
            ON CONFLICT(endpoint) DO UPDATE SET match_id = excluded.match_id, subscription_json = excluded.subscription_json`
         )
         .run(userId || null, matchId || 'demo', endpoint, JSON.stringify(subscription), new Date().toISOString());
+    },
+
+    // --- Shared temporary world match commentary cache ---
+    getCachedWorldCommentary(matchId) {
+      const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const rows = sql
+        .prepare(
+          `SELECT cache_key, commentary_text, ai_source, updated_at
+           FROM world_commentary_cache
+           WHERE match_id = ? AND updated_at >= ?
+           ORDER BY updated_at DESC
+           LIMIT 150`
+        )
+        .all(String(matchId), cutoff);
+      const out = {};
+      for (const r of rows) {
+        out[r.cache_key] = {
+          text: r.commentary_text,
+          aiSource: r.ai_source,
+          updatedAt: r.updated_at
+        };
+      }
+      return out;
+    },
+
+    saveCachedWorldCommentary(entries = []) {
+      if (!Array.isArray(entries) || entries.length === 0) return;
+      const nowIso = new Date().toISOString();
+      const stmt = sql.prepare(
+        `INSERT INTO world_commentary_cache (cache_key, match_id, commentary_text, ai_source, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           commentary_text = excluded.commentary_text,
+           ai_source = excluded.ai_source,
+           updated_at = excluded.updated_at`
+      );
+      for (const entry of entries) {
+        if (!entry?.cacheKey || !entry?.matchId || !entry?.text) continue;
+        stmt.run(String(entry.cacheKey), String(entry.matchId), String(entry.text), String(entry.aiSource || 'gemini'), nowIso);
+      }
+      // Prune temporary entries older than 24h
+      const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      sql.prepare('DELETE FROM world_commentary_cache WHERE updated_at < ?').run(cutoff);
     }
   };
 

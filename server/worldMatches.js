@@ -1583,7 +1583,8 @@ export function answerRealMatchQuestion(question, detail) {
   return { answer: `${detail.title}. ${allInn || `${a.battingTeam} ${a.runs}/${a.wickets}`}. ${detail.status}.`, refused: false };
 }
 
-export function createWorldMatchesService({ ai = null } = {}) {
+export function createWorldMatchesService({ ai = null, db = null } = {}) {
+  let dbRef = db;
   let listCache = null;
   let listFetchedAt = 0;
   let listEtag = null;
@@ -1714,11 +1715,49 @@ export function createWorldMatchesService({ ai = null } = {}) {
   }
 
   async function enrichCommentaryWithAI(matchId, detail) {
+    const items = Array.isArray(detail?.commentary) ? detail.commentary : [];
+    if (items.length === 0) return detail;
+
+    const getItemKey = (item) => `${matchId}:${item.id || item.oversActual}:${item.event}`;
+
+    // 1. Apply in-memory cached commentary across all items first
+    let hasMemoryMiss = false;
+    for (const item of items.slice(0, 30)) {
+      const key = getItemKey(item);
+      if (aiCommentaryCache.has(key)) {
+        item.text = aiCommentaryCache.get(key);
+        item.aiSource = 'gemini';
+      } else {
+        hasMemoryMiss = true;
+      }
+    }
+
+    // 2. Check shared DB temporary commentary cache so all users see the same commentary without duplicate API calls
+    if (hasMemoryMiss && dbRef && typeof dbRef.getCachedWorldCommentary === 'function') {
+      try {
+        const dbCached = await Promise.race([
+          Promise.resolve(dbRef.getCachedWorldCommentary(matchId)),
+          new Promise((resolve) => setTimeout(() => resolve({}), 800))
+        ]);
+        if (dbCached && typeof dbCached === 'object') {
+          for (const item of items.slice(0, 30)) {
+            const key = getItemKey(item);
+            const hit = dbCached[key];
+            if (hit?.text) {
+              aiCommentaryCache.set(key, hit.text);
+              item.text = hit.text;
+              item.aiSource = hit.aiSource || 'gemini';
+            }
+          }
+        }
+      } catch {
+        // Ignore transient DB cache read errors
+      }
+    }
+
     if (!ai || typeof ai.generateRealBallCommentary !== 'function' || ai.getProviderName?.() === 'grounded') {
       return detail;
     }
-    const items = Array.isArray(detail?.commentary) ? detail.commentary : [];
-    if (items.length === 0) return detail;
 
     const topItems = items.slice(0, 3);
     const active = detail.activeInnings;
@@ -1729,8 +1768,9 @@ export function createWorldMatchesService({ ai = null } = {}) {
       overs: active?.overs || ''
     };
 
+    const newlyGenerated = [];
     const tasks = topItems.map(async (item) => {
-      const key = `${matchId}:${item.id || item.oversActual}:${item.event}`;
+      const key = getItemKey(item);
       if (aiCommentaryCache.has(key)) {
         item.text = aiCommentaryCache.get(key);
         item.aiSource = 'gemini';
@@ -1754,6 +1794,12 @@ export function createWorldMatchesService({ ai = null } = {}) {
         aiCommentaryCache.set(key, res.text);
         item.text = res.text;
         item.aiSource = res.source;
+        newlyGenerated.push({
+          cacheKey: key,
+          matchId: String(matchId),
+          text: res.text,
+          aiSource: res.source
+        });
       }
     });
 
@@ -1762,6 +1808,12 @@ export function createWorldMatchesService({ ai = null } = {}) {
       Promise.allSettled(tasks),
       new Promise((resolve) => setTimeout(resolve, 1600))
     ]);
+
+    // 3. Persist newly generated commentary to shared DB cache for other users / serverless instances
+    if (newlyGenerated.length > 0 && dbRef && typeof dbRef.saveCachedWorldCommentary === 'function') {
+      Promise.resolve(dbRef.saveCachedWorldCommentary(newlyGenerated)).catch(() => {});
+    }
+
     return detail;
   }
 
@@ -2084,7 +2136,15 @@ export function createWorldMatchesService({ ai = null } = {}) {
     return { ...metrics, cachedMatches: detailCache.size };
   }
 
-  return { getWorldMatches, getMatchDetail, getCachedDetail, getMetrics };
+  return {
+    getWorldMatches,
+    getMatchDetail,
+    getCachedDetail,
+    getMetrics,
+    setDb(nextDb) {
+      dbRef = nextDb;
+    }
+  };
 }
 
 /**

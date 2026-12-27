@@ -1,6 +1,45 @@
 const TOKEN_KEY = 'krikbuzz_token';
 const USER_KEY = 'krikbuzz_user';
+const SESSION_KEY = 'krikbuzz_session_id';
+const WORLD_CACHE_KEY = 'krikbuzz_world_matches_cache';
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
+export function getOrCreateSessionId() {
+  try {
+    let id = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+    if (!id) {
+      const rand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 12)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      id = `kb_${rand}`;
+    }
+    sessionStorage.setItem(SESSION_KEY, id);
+    localStorage.setItem(SESSION_KEY, id);
+    return id;
+  } catch {
+    return 'kb_session';
+  }
+}
+
+export function cacheWorldMatches(payload) {
+  try {
+    localStorage.setItem(
+      WORLD_CACHE_KEY,
+      JSON.stringify({ sessionId: getOrCreateSessionId(), savedAt: Date.now(), payload })
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getCachedWorldMatches() {
+  try {
+    const raw = localStorage.getItem(WORLD_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getStoredToken() {
   try {
@@ -32,7 +71,10 @@ export function storeAuth(token, user) {
 
 export function cacheMatchSnapshot(matchId, payload) {
   try {
-    localStorage.setItem(`krikbuzz_snapshot_${matchId}`, JSON.stringify({ savedAt: Date.now(), payload }));
+    localStorage.setItem(
+      `krikbuzz_snapshot_${matchId}`,
+      JSON.stringify({ sessionId: getOrCreateSessionId(), savedAt: Date.now(), payload })
+    );
   } catch {
     // ignore quota errors
   }
@@ -48,7 +90,10 @@ export function getCachedMatchSnapshot(matchId) {
 }
 
 export async function apiRequest(path, { method = 'GET', body, token } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Krikbuzz-Session': getOrCreateSessionId()
+  };
   const authToken = token ?? getStoredToken();
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;

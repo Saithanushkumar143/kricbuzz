@@ -17,7 +17,17 @@ import {
   User,
   X
 } from 'lucide-react';
-import { apiRequest, getStoredToken, getStoredUser, storeAuth } from './api.js';
+import {
+  apiRequest,
+  cacheMatchSnapshot,
+  cacheWorldMatches,
+  getCachedMatchSnapshot,
+  getCachedWorldMatches,
+  getOrCreateSessionId,
+  getStoredToken,
+  getStoredUser,
+  storeAuth
+} from './api.js';
 import { useMatchSocket } from './useMatchSocket.js';
 import { usePushAlerts } from './usePushAlerts.js';
 import MatchesDirectoryView from './components/MatchesDirectoryView.jsx';
@@ -71,9 +81,13 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [discussOpen, setDiscussOpen] = useState(false);
 
-  // Real world live data
-  const [worldData, setWorldData] = useState(null);
-  const [worldLoading, setWorldLoading] = useState(true);
+  // Real world live data (pre-hydrated from cached session snapshot before Vercel connects)
+  const [sessionId] = useState(() => getOrCreateSessionId());
+  const [worldData, setWorldData] = useState(() => {
+    const cached = getCachedWorldMatches()?.payload;
+    return cached?.matches?.length ? { ...cached, fromSessionCache: true } : null;
+  });
+  const [worldLoading, setWorldLoading] = useState(() => !getCachedWorldMatches()?.payload?.matches?.length);
   const [selectedRealId, setSelectedRealId] = useState('');
   const selectedRealIdRef = useRef('');
   selectedRealIdRef.current = selectedRealId;
@@ -257,11 +271,12 @@ export default function App() {
   }, [lastPollMs]);
 
   const fetchWorldMatches = useCallback(async (force = false) => {
-    setWorldLoading(true);
+    setWorldLoading((curr) => (worldData?.matches?.length ? false : curr));
     try {
       const data = await apiRequest(`/api/world-matches${force ? '?refresh=true' : ''}`);
       setWorldData(data);
       if (Array.isArray(data.matches) && data.matches.length > 0) {
+        cacheWorldMatches(data);
         setSelectedRealId((curr) => curr || data.matches[0].id);
       }
     } catch (err) {
@@ -269,17 +284,25 @@ export default function App() {
     } finally {
       setWorldLoading(false);
     }
-  }, []);
+  }, [worldData?.matches?.length]);
 
   const fetchRealMatchDetail = useCallback(async (id, force = false, silent = false) => {
     if (!id) return;
-    if (!silent) setRealLoading(true);
+    const cachedEntry = getCachedMatchSnapshot(id);
+    const hasCachedMatch = Boolean(cachedEntry?.payload);
+    if (!silent && hasCachedMatch) {
+      setRealDetail((prev) => (prev && String(prev.matchId) === String(id) ? prev : { ...cachedEntry.payload, fromSessionCache: true }));
+      setRealLoading(false);
+    } else if (!silent) {
+      setRealLoading(true);
+    }
     setRealError('');
     try {
       const res = await apiRequest(`/api/world-matches/${encodeURIComponent(id)}${force ? '?refresh=true' : ''}`);
       if (selectedRealIdRef.current && String(selectedRealIdRef.current) !== String(id)) return;
       const next = res.match;
       if (next) {
+        cacheMatchSnapshot(id, next);
         processMatchSnapshotForAlerts(next);
         setRealDetail((prev) => {
           if (prev && prev.matchId === next.matchId && !prev.limitedDetails && next.limitedDetails) {
@@ -288,6 +311,7 @@ export default function App() {
           if (
             prev &&
             prev.matchId === next.matchId &&
+            !prev.fromSessionCache &&
             prev.status === next.status &&
             prev.activeInnings?.runs === next.activeInnings?.runs &&
             prev.activeInnings?.wickets === next.activeInnings?.wickets &&
@@ -303,7 +327,7 @@ export default function App() {
       setLastPollMs(Date.now());
       setLastPollSec(0);
     } catch (err) {
-      if (!silent) setRealError(err.message || 'Unable to fetch live match');
+      if (!silent && !hasCachedMatch) setRealError(err.message || 'Unable to fetch live match');
     } finally {
       if (!silent) setRealLoading(false);
     }
