@@ -7,8 +7,8 @@ import { createSimulator } from '../server/simulator.js';
 import { createPubSub } from '../server/pubsub.js';
 import { createDatabasePostgres } from '../server/dbPostgres.js';
 
-const worldMatchesService = createWorldMatchesService();
 const ai = createAIService();
+const worldMatchesService = createWorldMatchesService({ ai });
 
 let fullAppPromise = null;
 
@@ -26,7 +26,7 @@ async function getFullApp() {
           getStats: () => ({ totalConnections: 0, byMatch: {}, pubsubMode: 'serverless' })
         };
         const simulator = createSimulator({ db, wsHub, ai });
-        return createApp({ db, wsHub, simulator, ai, pubsub });
+        return createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService });
       } catch (err) {
         console.warn('[vercel] Supabase Postgres init failed:', err.message);
       }
@@ -42,7 +42,7 @@ async function getFullApp() {
         getStats: () => ({ totalConnections: 0, byMatch: {}, pubsubMode: 'serverless' })
       };
       const simulator = createSimulator({ db, wsHub, ai });
-      return createApp({ db, wsHub, simulator, ai, pubsub });
+      return createApp({ db, wsHub, simulator, ai, pubsub, worldMatchesService });
     } catch (err) {
       console.warn('[vercel] SQLite unavailable, serving real-world live routes only:', err.message);
     }
@@ -71,7 +71,8 @@ async function getFullApp() {
       if (!question) return res.status(400).json({ error: 'question is required' });
       try {
         const detail = await worldMatchesService.getMatchDetail(req.params.id, { forceRefresh: false });
-        res.json({ ...answerRealMatchQuestion(question, detail), source: detail.source, updatedAt: detail.updatedAt });
+        const qaResult = await ai.askRealMatch(question, detail, answerRealMatchQuestion);
+        res.json({ ...qaResult, feedSource: detail.source, updatedAt: detail.updatedAt });
       } catch (e) {
         res.status(502).json({ error: e.message });
       }

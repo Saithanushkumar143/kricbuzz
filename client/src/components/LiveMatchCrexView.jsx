@@ -222,8 +222,9 @@ export default function LiveMatchCrexView({
         : 'Scheduled';
 
     const pred = realDetail.prediction;
+    const detailId = String(realDetail.matchId || realDetail.id || '');
     const hasInternetPrediction = Boolean(
-      pred?.available && String(pred.matchId || '') === String(realDetail.id || '')
+      pred?.available && detailId && String(pred.matchId || '') === detailId
     );
     const batShortCode = String(a?.battingShort || realDetail.team1.short || 'T1').toUpperCase();
     const bowlShortCode = String(a?.bowlingShort || realDetail.team2.short || 'T2').toUpperCase();
@@ -371,7 +372,10 @@ export default function LiveMatchCrexView({
         body: { question: q }
       });
       setQuestion('');
-      setQaList((p) => [...p, { id: `${Date.now()}`, question: q, answer: res.answer, refused: res.refused }]);
+      setQaList((p) => [
+        ...p,
+        { id: `${Date.now()}`, question: q, answer: res.answer, refused: res.refused, source: res.source || 'grounded' }
+      ]);
     } catch (err) {
       if (err?.status === 429) {
         const waitSec = err.data?.retryAfterSec || 5;
@@ -448,6 +452,11 @@ export default function LiveMatchCrexView({
               <div className="feed-desc" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6 }}>
                 <strong>{c.players}</strong>
                 <span style={{ color: 'var(--text-soft)' }}>{c.event}</span>
+                {c.aiSource === 'gemini' ? (
+                  <span style={{ fontSize: '0.66rem', color: 'var(--emerald)', fontWeight: 700, letterSpacing: '0.02em' }}>
+                    Gemini
+                  </span>
+                ) : null}
                 {c.speedKph ? (
                   <span className="tabular" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                     {c.speedKph} kph
@@ -1206,7 +1215,14 @@ export default function LiveMatchCrexView({
                 qaList.map((it) => (
                   <React.Fragment key={it.id}>
                     <div className="ask-question">{it.question}</div>
-                    <div className={`ask-answer ${it.refused ? 'refused' : ''}`}>{it.answer}</div>
+                    <div className={`ask-answer ${it.refused ? 'refused' : ''}`}>
+                      <div>{it.answer}</div>
+                      {it.source === 'gemini' && (
+                        <div style={{ marginTop: 4, fontSize: '0.68rem', color: 'var(--emerald)', fontWeight: 600 }}>
+                          Gemini · Grounded in live match data
+                        </div>
+                      )}
+                    </div>
                   </React.Fragment>
                 ))
               )}

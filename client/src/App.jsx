@@ -29,6 +29,8 @@ import ChatPanel from './components/ChatPanel.jsx';
 import AskMatchPanel from './components/AskMatchPanel.jsx';
 import LiveHubPanel from './components/LiveHubPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
+import InAppAlertBanner from './components/InAppAlertBanner.jsx';
+import { detectImportantSegment } from './matchAlerts.js';
 import {
   applyMatchViewToState,
   createEmptyViewerState,
@@ -113,7 +115,87 @@ export default function App() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef(null);
   const [toast, setToast] = useState(null);
+  const [inAppAlerts, setInAppAlerts] = useState([]);
+  const alertTimersRef = useRef(new Map());
+  const matchSnapshotsRef = useRef(new Map());
+  const seenAlertKeysRef = useRef(new Map());
+  const recordedDetailViewRef = useRef('');
   const pushAlerts = usePushAlerts();
+
+  const dismissInAppAlert = useCallback((id) => {
+    const timer = alertTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      alertTimersRef.current.delete(id);
+    }
+    setInAppAlerts((prev) => prev.filter((a) => a.id !== id));
+  }, []);
+
+  const pushInAppAlert = useCallback(
+    (alert) => {
+      if (!alert?.id) return;
+      setInAppAlerts((prev) => {
+        const next = [alert, ...prev.filter((a) => a.key !== alert.key)];
+        const overflow = next.slice(2);
+        for (const old of overflow) {
+          const t = alertTimersRef.current.get(old.id);
+          if (t) {
+            window.clearTimeout(t);
+            alertTimersRef.current.delete(old.id);
+          }
+        }
+        return next.slice(0, 2);
+      });
+      const timer = window.setTimeout(() => {
+        alertTimersRef.current.delete(alert.id);
+        setInAppAlerts((prev) => prev.filter((a) => a.id !== alert.id));
+      }, 5500);
+      alertTimersRef.current.set(alert.id, timer);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const timers = alertTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const processMatchSnapshotForAlerts = useCallback(
+    (next) => {
+      const matchId = String(next?.matchId || next?.id || '').trim();
+      if (!matchId) return;
+      const prev = matchSnapshotsRef.current.get(matchId) || null;
+      // Never overwrite full live snapshot with limited RSS summary
+      if (prev && !prev.limitedDetails && next.limitedDetails) return;
+      matchSnapshotsRef.current.set(matchId, next);
+      if (!prev) return;
+
+      const alert = detectImportantSegment(prev, next);
+      if (!alert) return;
+      if (seenAlertKeysRef.current.get(matchId) === alert.key) return;
+      seenAlertKeysRef.current.set(matchId, alert.key);
+
+      pushInAppAlert(alert);
+
+      if (alert.kind === 'wicket') {
+        const s = next.activeInnings;
+        pushAlerts.notifyWicket({
+          seq: Date.now(),
+          scoreRuns: s?.runs ?? 0,
+          scoreWickets: s?.wickets ?? 0,
+          oversDisplay: s?.overs || '',
+          batter: s?.battingTeam || 'Wicket',
+          description: alert.subtitle || next.status || 'Wicket fell!'
+        });
+      }
+    },
+    [pushInAppAlert, pushAlerts]
+  );
 
   useEffect(() => {
     if (!profileMenuOpen) return undefined;
@@ -198,6 +280,7 @@ export default function App() {
       if (selectedRealIdRef.current && String(selectedRealIdRef.current) !== String(id)) return;
       const next = res.match;
       if (next) {
+        processMatchSnapshotForAlerts(next);
         setRealDetail((prev) => {
           if (prev && prev.matchId === next.matchId && !prev.limitedDetails && next.limitedDetails) {
             return prev;
@@ -224,7 +307,7 @@ export default function App() {
     } finally {
       if (!silent) setRealLoading(false);
     }
-  }, []);
+  }, [processMatchSnapshotForAlerts]);
 
   useEffect(() => {
     fetchWorldMatches(false);
@@ -253,6 +336,7 @@ export default function App() {
           try {
             const msg = JSON.parse(ev.data);
             if ((msg.type === 'real_match_snapshot' || msg.type === 'real_match_update') && msg.match) {
+              processMatchSnapshotForAlerts(msg.match);
               setRealDetail((prev) => {
                 if (prev && prev.matchId === msg.match.matchId && !prev.limitedDetails && msg.match.limitedDetails) {
                   return prev;
@@ -261,21 +345,6 @@ export default function App() {
               });
               setLastPollMs(Date.now());
               setLastPollSec(0);
-              if (msg.type === 'real_match_update' && msg.delta?.ballEvent) {
-                const s = msg.match.activeInnings;
-                const scoreLabel = s ? `${s.battingShort} ${s.runs}-${s.wickets} — ` : '';
-                showToast(`${scoreLabel}${msg.delta.ballEvent}`, 2500);
-                if (msg.delta.wicketDiff > 0) {
-                  pushAlerts.notifyWicket({
-                    seq: Date.now(),
-                    scoreRuns: s?.runs ?? 0,
-                    scoreWickets: s?.wickets ?? 0,
-                    oversDisplay: s?.overs || '',
-                    batter: s?.battingTeam || 'Wicket',
-                    description: msg.match.status || 'Wicket fell!'
-                  });
-                }
-              }
             }
           } catch { /* ignore */ }
         };
@@ -295,7 +364,96 @@ export default function App() {
         ws.close();
       }
     };
-  }, [section, selectedRealId, fetchRealMatchDetail, showToast, pushAlerts]);
+  }, [section, selectedRealId, fetchRealMatchDetail, processMatchSnapshotForAlerts]);
+
+  // Identify the user's last viewed match from persisted history
+  const lastViewedMatchId = String(viewerState?.recentMatches?.[0]?.id || '').trim();
+  const lastViewedMeta = lastViewedMatchId
+    ? (worldData?.matches || []).find((m) => String(m.id) === lastViewedMatchId)
+    : null;
+  const shouldWatchLastViewed =
+    Boolean(lastViewedMatchId) &&
+    section !== 'live' &&
+    (!lastViewedMeta || lastViewedMeta.state !== 'result');
+
+  // Ensure matches opened via direct URL hash (#match/<id>) are also saved as last viewed
+  useEffect(() => {
+    if (section !== 'live' || !realDetail?.matchId) {
+      recordedDetailViewRef.current = '';
+      return;
+    }
+    const id = String(realDetail.matchId);
+    if (recordedDetailViewRef.current === id) return;
+    recordedDetailViewRef.current = id;
+    setViewerState((prev) => {
+      const top = prev?.recentMatches?.[0];
+      if (top && String(top.id) === id && Date.now() - Number(top.viewedAt || 0) < 10_000) {
+        return prev;
+      }
+      const next = applyMatchViewToState(prev, {
+        id,
+        series: realDetail.seriesName || '',
+        format: realDetail.format || '',
+        title: realDetail.title || '',
+        teamInfo: [realDetail.team1, realDetail.team2].filter(Boolean)
+      });
+      saveViewerState(viewerStorageKey, next);
+      return next;
+    });
+  }, [section, realDetail, viewerStorageKey]);
+
+  // Background watcher for the user's last viewed match (emits floating alerts for 4, 6, wicket, no-ball)
+  useEffect(() => {
+    if (!shouldWatchLastViewed) return undefined;
+    let cancelled = false;
+
+    const pollLastViewed = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const res = await apiRequest(`/api/world-matches/${encodeURIComponent(lastViewedMatchId)}`);
+        if (!cancelled && res?.match) {
+          processMatchSnapshotForAlerts(res.match);
+        }
+      } catch {
+        /* ignore transient background fetch errors */
+      }
+    };
+
+    pollLastViewed();
+
+    let ws = null;
+    const customWs = (import.meta.env.VITE_WS_URL || '').replace(/\/$/, '');
+    const customApi = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+    const isVercelStatic = typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app') && !customWs;
+    if (!isVercelStatic) {
+      try {
+        const wsBase = customWs
+          ? customWs
+          : customApi
+          ? customApi.replace(/^http/i, 'ws')
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+        ws = new WebSocket(`${wsBase}/ws?matchId=${encodeURIComponent(`real:${lastViewedMatchId}`)}`);
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (!cancelled && (msg.type === 'real_match_snapshot' || msg.type === 'real_match_update') && msg.match) {
+              processMatchSnapshotForAlerts(msg.match);
+            }
+          } catch { /* ignore */ }
+        };
+      } catch { /* polling handles fallback */ }
+    }
+
+    const t = setInterval(pollLastViewed, 6_000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+    };
+  }, [shouldWatchLastViewed, lastViewedMatchId, processMatchSnapshotForAlerts]);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -840,6 +998,15 @@ export default function App() {
           setUser(nextUser);
           showToast(`Welcome, ${nextUser.name}!`);
         }}
+      />
+
+      <InAppAlertBanner
+        alerts={inAppAlerts}
+        onOpenMatch={(matchId) => {
+          setInAppAlerts([]);
+          openRealMatch(matchId);
+        }}
+        onDismiss={dismissInAppAlert}
       />
 
       {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}

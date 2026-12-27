@@ -47,7 +47,7 @@ export async function startServer(overrides = {}) {
 
   const ai = createAIService();
   const pubsub = await createPubSub({ redisUrl, instanceId: config.instanceId });
-  const worldMatchesService = createWorldMatchesService();
+  const worldMatchesService = createWorldMatchesService({ ai });
 
   const server = http.createServer();
   const wsHub = createWsHub({ server, db, pubsub, worldMatchesService });

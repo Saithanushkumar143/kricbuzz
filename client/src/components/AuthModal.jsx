@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail, User, X } from 'lucide-react';
 import { apiRequest } from '../api.js';
 
 export default function AuthModal({ open, onClose, onAuthSuccess }) {
@@ -7,132 +7,246 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const nameRef = useRef(null);
+  const emailRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const modeRef = useRef(mode);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
   useEffect(() => {
     if (!open) return undefined;
+    setError('');
+    setShowPassword(false);
+    const focusTimer = window.setTimeout(() => {
+      if (modeRef.current === 'signup') nameRef.current?.focus();
+      else emailRef.current?.focus();
+    }, 40);
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') onCloseRef.current?.();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
 
   if (!open) return null;
+
+  const isSignup = mode === 'signup';
+
+  function switchMode(next) {
+    if (next === mode) return;
+    setMode(next);
+    setError('');
+    setShowPassword(false);
+    window.requestAnimationFrame(() => {
+      if (next === 'signup') nameRef.current?.focus();
+      else emailRef.current?.focus();
+    });
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-      const body = mode === 'signup' ? { name, email, password } : { email, password };
+      const endpoint = isSignup ? '/api/auth/signup' : '/api/auth/login';
+      const body = isSignup
+        ? { name: name.trim(), email: email.trim(), password }
+        : { email: email.trim(), password };
       const res = await apiRequest(endpoint, { method: 'POST', body });
       onAuthSuccess?.(res.token, res.user);
+      setPassword('');
       onClose?.();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Could not complete sign in. Please try again.');
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-          <h2 id="auth-modal-title" style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '1.15rem' }}>
-            {mode === 'signup' ? 'Create Fan Account' : 'Sign In to Krikbuzz Live'}
-          </h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close sign in dialog">
-            <X size={16} />
+    <div
+      className="modal-backdrop auth-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+      onClick={onClose}
+    >
+      <div className="modal-card auth-card" onClick={(e) => e.stopPropagation()}>
+        <div className="auth-card-accent" aria-hidden="true" />
+
+        <button
+          type="button"
+          className="crex-icon-btn auth-close-btn"
+          onClick={onClose}
+          aria-label="Close sign in dialog"
+        >
+          <X size={17} aria-hidden="true" />
+        </button>
+
+        <div className="auth-header">
+          <div className="auth-logo-wrap" aria-hidden="true">
+            <img src="/icon.svg" alt="" width="48" height="48" className="auth-logo-img" />
+          </div>
+          <div className="auth-header-copy">
+            <h2 id="auth-modal-title" className="auth-title">
+              {isSignup ? 'Create account' : 'Welcome back'}
+            </h2>
+            <p className="auth-subtitle">
+              {isSignup
+                ? 'Join live match chat and react with fans.'
+                : 'Sign in to chat in live matches and the Hub.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="auth-mode-tabs" role="tablist" aria-label="Account access mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isSignup}
+            className={`auth-mode-tab ${!isSignup ? 'active' : ''}`}
+            onClick={() => switchMode('login')}
+          >
+            Log in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isSignup}
+            className={`auth-mode-tab ${isSignup ? 'active' : ''}`}
+            onClick={() => switchMode('signup')}
+          >
+            Sign up
           </button>
         </div>
 
-        <div className="subtabs" style={{ borderRadius: 10, border: '1px solid var(--border)', marginBottom: 14 }}>
-          <button
-            type="button"
-            className={`subtab ${mode === 'login' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('login');
-              setError('');
-            }}
-          >
-            Log In
-          </button>
-          <button
-            type="button"
-            className={`subtab ${mode === 'signup' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('signup');
-              setError('');
-            }}
-          >
-            Sign Up
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit}>
-          {mode === 'signup' && (
-            <div className="form-field">
-              <label htmlFor="auth-name">Display Name</label>
-              <input
-                id="auth-name"
-                className="input"
-                type="text"
-                required
-                minLength={2}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Rohan Sharma"
-              />
+        <form className="auth-form" onSubmit={handleSubmit}>
+          {isSignup && (
+            <div className="auth-field">
+              <label htmlFor="auth-name" className="auth-label">Display name</label>
+              <div className="auth-input-wrap">
+                <User size={16} className="auth-input-icon" aria-hidden="true" />
+                <input
+                  ref={nameRef}
+                  id="auth-name"
+                  className="auth-input"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={60}
+                  autoComplete="name"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (error) setError('');
+                  }}
+                  placeholder="Rohan Sharma"
+                />
+              </div>
             </div>
           )}
 
-          <div className="form-field">
-            <label htmlFor="auth-email">Email</label>
-            <input
-              id="auth-email"
-              className="input"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="fan@example.com"
-            />
+          <div className="auth-field">
+            <label htmlFor="auth-email" className="auth-label">Email</label>
+            <div className="auth-input-wrap">
+              <Mail size={16} className="auth-input-icon" aria-hidden="true" />
+              <input
+                ref={emailRef}
+                id="auth-email"
+                className="auth-input"
+                type="email"
+                required
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="you@example.com"
+              />
+            </div>
           </div>
 
-          <div className="form-field">
-            <label htmlFor="auth-password">Password</label>
-            <input
-              id="auth-password"
-              className="input"
-              type="password"
-              required
-              minLength={6}
-              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
-            />
+          <div className="auth-field">
+            <label htmlFor="auth-password" className="auth-label">Password</label>
+            <div className="auth-input-wrap">
+              <Lock size={16} className="auth-input-icon" aria-hidden="true" />
+              <input
+                id="auth-password"
+                className="auth-input has-toggle"
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoComplete={isSignup ? 'new-password' : 'current-password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder={isSignup ? 'At least 6 characters' : 'Enter your password'}
+              />
+              <button
+                type="button"
+                className="auth-pwd-toggle"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-pressed={showPassword}
+              >
+                {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+              </button>
+            </div>
           </div>
 
           {error && (
-            <div className="banner error" style={{ marginBottom: 12 }} role="alert">
-              {error}
+            <div className="banner error auth-error" role="alert">
+              <AlertCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
+              <span>{error}</span>
             </div>
           )}
 
-          <button className="btn-primary" style={{ width: '100%' }} type="submit" disabled={loading}>
-            {loading ? 'Please wait...' : mode === 'signup' ? 'Create Account' : 'Log In'}
+          <button className="btn-primary auth-submit" type="submit" disabled={loading}>
+            {loading ? (
+              <>
+                <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+                <span>{isSignup ? 'Creating account...' : 'Signing in...'}</span>
+              </>
+            ) : (
+              <span>{isSignup ? 'Create account' : 'Log in'}</span>
+            )}
           </button>
         </form>
 
-        <div style={{ marginTop: 12, fontSize: '0.73rem', color: 'var(--text-dim)', textAlign: 'center' }}>
-          Public signups receive the <strong>fan</strong> role. Admin simulation controls are enforced server-side.
+        <div className="auth-footer">
+          <span>
+            {isSignup ? 'Already have an account?' : 'New to Krikbuzz?'}
+          </span>{' '}
+          <button
+            type="button"
+            className="auth-switch-link"
+            onClick={() => switchMode(isSignup ? 'login' : 'signup')}
+          >
+            {isSignup ? 'Log in' : 'Create one'}
+          </button>
         </div>
+
+        <p className="auth-note">
+          New accounts start as fan members. Your live scores work without signing in.
+        </p>
       </div>
     </div>
   );

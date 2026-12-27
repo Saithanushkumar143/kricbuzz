@@ -1463,21 +1463,39 @@ export function getMatchFingerprint(detail) {
 }
 
 export function computeMatchDelta(prev, next) {
-  if (!prev || !next) return { changed: true, ballEvent: null };
+  if (!prev || !next) return { changed: true, ballEvent: null, segment: null };
   const prevA = prev.activeInnings;
   const nextA = next.activeInnings;
   const runDiff = (nextA?.runs ?? 0) - (prevA?.runs ?? 0);
   const wicketDiff = (nextA?.wickets ?? 0) - (prevA?.wickets ?? 0);
+  const lb = next.latestBall;
+  const commEvent = String(next.commentary?.[0]?.event || '');
+  const isNoBall = lb?.kind === 'noball' || /nb$/i.test(String(lb?.label || '')) || /\bno[\s-]?ball\b/i.test(commEvent);
+
   let ballEvent = null;
-  if (wicketDiff > 0) ballEvent = 'WICKET!';
-  else if (runDiff >= 6) ballEvent = 'SIX!';
-  else if (runDiff === 4) ballEvent = 'FOUR!';
-  else if (runDiff > 0) ballEvent = `${runDiff} run${runDiff === 1 ? '' : 's'}`;
+  let segment = null;
+  if (wicketDiff > 0) {
+    ballEvent = 'WICKET!';
+    segment = 'wicket';
+  } else if (isNoBall && (next.commentary?.[0]?.id !== prev.commentary?.[0]?.id || runDiff > 0)) {
+    ballEvent = 'NO BALL!';
+    segment = 'noball';
+  } else if (runDiff >= 6) {
+    ballEvent = 'SIX!';
+    segment = 'six';
+  } else if (runDiff === 4) {
+    ballEvent = 'FOUR!';
+    segment = 'four';
+  } else if (runDiff > 0) {
+    ballEvent = `${runDiff} run${runDiff === 1 ? '' : 's'}`;
+  }
+
   return {
     changed: getMatchFingerprint(prev) !== getMatchFingerprint(next),
     runDiff,
     wicketDiff,
     ballEvent,
+    segment,
     scoreChanged: runDiff !== 0 || wicketDiff !== 0 || (prevA?.overs || '') !== (nextA?.overs || '')
   };
 }

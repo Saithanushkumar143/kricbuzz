@@ -24,6 +24,7 @@ import {
   createEmptyViewerState,
   getForYouRecommendations
 } from '../client/src/viewerPreferences.js';
+import { detectImportantSegment } from '../client/src/matchAlerts.js';
 
 function makeTestMatch() {
   return {
@@ -393,5 +394,74 @@ describe('Isolated internet match prediction & real-match AI service', () => {
       { matchTitle: 'Australia vs New Zealand', battingShort: 'NZ', scoreLine: '214/4' }
     );
     assert.ok(comm.text.includes('FOUR'));
+  });
+});
+
+describe('In-app important match segment detector', () => {
+  const baseMatch = (overrides = {}) => ({
+    matchId: '999',
+    title: 'India vs Australia',
+    status: 'India need 30 off 18 balls',
+    team1: { name: 'India', short: 'IND' },
+    team2: { name: 'Australia', short: 'AUS' },
+    activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 150, wickets: 3, overs: '17.0' },
+    recentOvers: [{ over: 17, balls: [{ over: 17, ballNum: 6, label: '1' }] }],
+    latestBall: { over: 17, ballNum: 6, label: '1', kind: 'run', text: '1 run' },
+    commentary: [{ id: 'c1', over: 17, players: 'Starc to Kohli', event: '1 run', isWicket: false, isSix: false, isFour: false }],
+    ...overrides
+  });
+
+  it('ignores initial baseline snapshot and routine deliveries', () => {
+    const snap1 = baseMatch();
+    assert.equal(detectImportantSegment(null, snap1), null);
+    assert.equal(detectImportantSegment(snap1, snap1), null);
+
+    const single = baseMatch({
+      activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 151, wickets: 3, overs: '17.1' },
+      recentOvers: [{ over: 18, balls: [{ over: 18, ballNum: 1, label: '1' }] }],
+      latestBall: { over: 18, ballNum: 1, label: '1', kind: 'run', text: '1 run' },
+      commentary: [{ id: 'c2', over: 18, players: 'Cummins to Kohli', event: '1 run', isWicket: false, isSix: false, isFour: false }]
+    });
+    assert.equal(detectImportantSegment(snap1, single), null);
+  });
+
+  it('detects four, six, wicket, and no-ball alerts accurately', () => {
+    const start = baseMatch();
+
+    const four = baseMatch({
+      activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 154, wickets: 3, overs: '17.1' },
+      recentOvers: [{ over: 18, balls: [{ over: 18, ballNum: 1, label: '4', isFour: true }] }],
+      latestBall: { over: 18, ballNum: 1, label: '4', kind: 'four', text: 'Four' },
+      commentary: [{ id: 'c2', over: 18, players: 'Cummins to Kohli', event: 'FOUR', isWicket: false, isSix: false, isFour: true }]
+    });
+    assert.equal(detectImportantSegment(start, four)?.kind, 'four');
+
+    const six = baseMatch({
+      activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 156, wickets: 3, overs: '17.1' },
+      recentOvers: [{ over: 18, balls: [{ over: 18, ballNum: 1, label: '6', isSix: true }] }],
+      latestBall: { over: 18, ballNum: 1, label: '6', kind: 'six', text: 'Six' },
+      commentary: [{ id: 'c3', over: 18, players: 'Cummins to Kohli', event: 'SIX', isWicket: false, isSix: true, isFour: false }]
+    });
+    assert.equal(detectImportantSegment(start, six)?.kind, 'six');
+
+    const wkt = baseMatch({
+      activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 150, wickets: 4, overs: '17.1' },
+      recentOvers: [{ over: 18, balls: [{ over: 18, ballNum: 1, label: 'W', isWicket: true }] }],
+      latestBall: { over: 18, ballNum: 1, label: 'W', kind: 'wicket', text: 'Wicket' },
+      commentary: [{ id: 'c4', over: 18, players: 'Cummins to Kohli', event: 'OUT', dismissal: 'Kohli b Cummins 64', isWicket: true, isSix: false, isFour: false }]
+    });
+    const wktAlert = detectImportantSegment(start, wkt);
+    assert.equal(wktAlert?.kind, 'wicket');
+    assert.equal(wktAlert?.badge, 'W');
+
+    const noball = baseMatch({
+      activeInnings: { inningsNumber: 2, battingShort: 'IND', runs: 155, wickets: 3, overs: '17.0' },
+      recentOvers: [{ over: 18, balls: [{ over: 18, ballNum: 1, label: '4nb', isNoBall: true }] }],
+      latestBall: { over: 18, ballNum: 1, label: '4nb', kind: 'noball', text: 'No ball' },
+      commentary: [{ id: 'c5', over: 18, players: 'Cummins to Kohli', event: 'No ball, 4 runs', isWicket: false, isSix: false, isFour: false }]
+    });
+    const nbAlert = detectImportantSegment(start, noball);
+    assert.equal(nbAlert?.kind, 'noball');
+    assert.equal(nbAlert?.title, 'No ball + Four!');
   });
 });
